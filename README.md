@@ -54,7 +54,7 @@ make air
 make dev
 ```
 
-打开 `http://127.0.0.1:15180/whotoken/`，填入服务 token `dev-token`，载入门户后粘贴 `jeecgtoken` 即可解析。两个命令分别在两个终端运行；未安装 `air` 时 `make air` 自动回退 `go run`。
+打开 `http://127.0.0.1:15180/whotoken/`，填入服务 token `dev-token` 并载入门户配置。调试台左侧按平台名列出菜单，一个平台一个；右侧显示该平台从后台配置推导出的服务地址、请求预览（JWT 打码）以及按 `kind` 区分的处理流程，最后粘贴 `jeecgtoken` 即可解析。两个命令分别在两个终端运行；未安装 `air` 时 `make air` 自动回退 `go run`。
 
 单二进制构建（先构建前端再编译后端，调试台内嵌进二进制）：
 
