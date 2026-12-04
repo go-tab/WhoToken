@@ -36,6 +36,8 @@
 | `backend/internal/web/static/` | 前端构建产物落点（`go:embed`），只保留 `.gitkeep` 进版本库 |
 | `backend/config/portals.d/` | 门户接线配置样例（drop-in，每个文件一份） |
 | `frontend/` | pnpm + React + Vite 调试台源码（标准独立 web 服务） |
+| `scripts/start.sh` | 部署包启动脚本：绑定包内 web/config 路径后启动服务 |
+| `dist/output/` | `make package` 产出的部署压缩包（gitignore） |
 | `docs/contract.md` | HTTP 契约真源 |
 
 ## 本地开发
@@ -54,7 +56,7 @@ make dev
 
 打开 `http://127.0.0.1:15180/whotoken/`，填入服务 token `dev-token`，载入门户后粘贴 `jeecgtoken` 即可解析。两个命令分别在两个终端运行；未安装 `air` 时 `make air` 自动回退 `go run`。
 
-生产/打包构建（先构建前端再编译后端，调试台随二进制分发）：
+单二进制构建（先构建前端再编译后端，调试台内嵌进二进制）：
 
 ```bash
 make build
@@ -63,6 +65,38 @@ WHOTOKEN_TOKEN=change-me \
 ./whotokend
 curl -s http://127.0.0.1:19080/healthz
 ```
+
+### 部署包：解压即用，无需 nginx
+
+```bash
+make package
+# 产物：dist/output/whotoken-<version>-<platform>.tar.gz
+```
+
+包内结构固定：
+
+```text
+whotoken/
+├── bin/whotokend
+├── web/                 # 前端静态页，由 whotoken 直接提供
+├── config/portals.d/    # 门户配置样例，按需改成自己的 *.yaml
+├── start.sh
+└── LICENSE
+```
+
+解包并启动：
+
+```bash
+tar -xzf dist/output/whotoken-<version>-<platform>.tar.gz
+cd whotoken
+WHOTOKEN_TOKEN=change-me ./start.sh
+curl -s http://127.0.0.1:19080/whotoken/
+curl -s http://127.0.0.1:19080/healthz
+```
+
+`start.sh` 自动把 `WHOTOKEN_WEB_DIR` 指向包内 `web/`、把 `WHOTOKEN_CONFIG` 指向包内 `config/portals.d/`，默认监听 `127.0.0.1:19080`；可用 `WHOTOKEN_LISTEN` 覆盖。`WHOTOKEN_TOKEN` 必须显式设置，否则拒绝启动。`/whotoken/` 与 `/v1/*` 都由同一个 `whotokend` 提供，不需要再装 nginx；`/` 会 302 到 `/whotoken/`。
+
+默认包只带配置样例（门户全部禁用）。部署时编辑 `config/portals.d/*.yaml` 并重启；`*.local.yaml` 不会进入部署包。需要交叉编译时设置 `GOOS`/`GOARCH`，例如 `GOOS=linux GOARCH=amd64 make package`。
 
 宿主侧只需：
 

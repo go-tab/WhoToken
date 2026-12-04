@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -26,7 +27,8 @@ type Server struct {
 }
 
 // New 构造 HTTP handler。token 为空时全部鉴权失败（fail-closed）。
-func New(portals map[string]portal.Portal, token string, webFS fs.FS) http.Handler {
+// webDir 非空且目录存在时从磁盘提供静态页（部署包形态），否则回退内嵌 FS。
+func New(portals map[string]portal.Portal, token string, webFS fs.FS, webDir string) http.Handler {
 	s := &Server{portals: portals, token: token, webFS: webFS, limiter: newIPLimiter()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -35,20 +37,31 @@ func New(portals map[string]portal.Portal, token string, webFS fs.FS) http.Handl
 	mux.HandleFunc("GET /v1/portals", s.listPortals)
 	mux.HandleFunc("POST /v1/introspect", s.introspect)
 
+	if webDir != "" {
+		if info, err := os.Stat(webDir); err == nil && info.IsDir() {
+			log.Printf("web static from disk: %s -> /whotoken/", webDir)
+			mountWeb(mux, http.FileServer(http.Dir(webDir)))
+			return mux
+		}
+		log.Printf("web static dir %q 不存在，回退内嵌资源", webDir)
+	}
 	if webFS != nil {
 		if sub, err := fs.Sub(webFS, "static"); err == nil {
-			fileServer := http.FileServer(http.FS(sub))
-			mux.Handle("/whotoken/", http.StripPrefix("/whotoken/", fileServer))
-			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/" {
-					http.Redirect(w, r, "/whotoken/", http.StatusFound)
-					return
-				}
-				http.NotFound(w, r)
-			})
+			mountWeb(mux, http.FileServer(http.FS(sub)))
 		}
 	}
 	return mux
+}
+
+func mountWeb(mux *http.ServeMux, fileServer http.Handler) {
+	mux.Handle("/whotoken/", http.StripPrefix("/whotoken/", fileServer))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			http.Redirect(w, r, "/whotoken/", http.StatusFound)
+			return
+		}
+		http.NotFound(w, r)
+	})
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

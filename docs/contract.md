@@ -8,6 +8,7 @@
 - 除 `/healthz` 外所有请求需带 `Authorization: Bearer <WHOTOKEN_TOKEN>`；令牌不匹配 fail-closed；
 - 所有响应为 JSON，成功包一层 `{"code":0,"message":"ok","data":...}`（与宿主统一信封一致）；
 - 令牌明文不得写入日志；日志只记令牌 SHA-256 前 8 字节指纹。
+- `/whotoken/` 由本服务直接提供静态调试台；`/` 302 到 `/whotoken/`；部署包通过 `WHOTOKEN_WEB_DIR` 指向包内 `web/`，无需 nginx。
 
 ## GET /healthz
 

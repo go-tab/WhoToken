@@ -28,7 +28,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("加载门户配置失败: %v", err)
 	}
-	handler := httpapi.New(portals, token, web.FS)
+	handler := httpapi.New(portals, token, web.FS, os.Getenv("WHOTOKEN_WEB_DIR"))
 	log.Printf("whotokend 监听 %s（已启用 %d 个门户）", listen, len(portals))
 	log.Fatal(http.ListenAndServe(listen, handler))
 }
