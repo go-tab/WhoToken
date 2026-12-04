@@ -1,0 +1,6 @@
+/whotokend
+/*.test
+*.out
+coverage.out
+.DS_Store
+config/portals.d/*.local.yaml

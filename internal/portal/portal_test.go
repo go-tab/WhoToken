@@ -1,0 +1,125 @@
+package portal
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func writeConfig(t *testing.T, dir, name, content string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadEnabledDropIn(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, "a.yaml", `portals:
+  - name: p1
+    enabled: true
+    base_url: http://127.0.0.1:8080/ctx
+    introspect_path: /sys/thirdLogin/getLoginUser/{token}/{thirdType}/{tenantId}
+  - name: off
+    enabled: false
+    base_url: http://127.0.0.1:9999
+    introspect_path: /x/{token}
+`)
+	writeConfig(t, dir, "b.yaml", `portals:
+  - name: p2
+    enabled: true
+    base_url: https://portal.example.com/
+    introspect_path: /introspect/{token}
+    kind: ruoyi
+`)
+	t.Setenv(envConfigKey, dir)
+	got, err := LoadEnabled()
+	if err != nil {
+		t.Fatalf("LoadEnabled: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("期望 2 个启用门户, 实得 %d", len(got))
+	}
+	p1 := got["p1"]
+	if p1.TimeoutMS != 5000 || p1.TenantID != "0" || p1.ThirdType != "dataportal" || p1.Kind != KindJeecg {
+		t.Fatalf("缺省值未生效: %+v", p1)
+	}
+	if got["p2"].BaseURL != "https://portal.example.com" || got["p2"].IntrospectPath != "/introspect/{token}" {
+		t.Fatalf("ruoyi 默认值/base_url 归一失败: %+v", got["p2"])
+	}
+}
+
+func TestLoadEnabledRejectsBadConfig(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, "bad.yaml", `portals:
+  - name: bad
+    enabled: true
+    base_url: ftp://x
+    introspect_path: /no-placeholder
+`)
+	t.Setenv(envConfigKey, dir)
+	if _, err := LoadEnabled(); err == nil {
+		t.Fatal("非法配置应报错")
+	}
+}
+
+const okBody = `{"success":true,"code":200,"message":"ok","result":{"userInfo":{"username":"admin","realname":"管理员","orgCode":"A01","departIds":"d1,d2","roles":["admin"]}}}`
+
+func TestJeecgIntrospect(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte(okBody))
+	}))
+	defer srv.Close()
+	p := Portal{Kind: KindJeecg, BaseURL: srv.URL, IntrospectPath: "/i/{token}/{thirdType}/{tenantId}", ThirdType: "dataportal", TenantID: "0", TimeoutMS: 2000}
+	id, err := Introspect(context.Background(), p, "aaa.bbb.ccc")
+	if err != nil {
+		t.Fatalf("Introspect: %v", err)
+	}
+	if !id.Valid || id.Username != "admin" || id.OrgCode != "A01" || id.DepartIDs != "d1,d2" || len(id.Roles) != 1 {
+		t.Fatalf("归一身份不符: %+v", id)
+	}
+	if gotPath != "/i/aaa.bbb.ccc/dataportal/0" {
+		t.Fatalf("占位符替换错误: %s", gotPath)
+	}
+}
+
+func TestIntrospectDeniedAndMalformed(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"success":false,"code":401,"message":"token验证失败"}`))
+	}))
+	defer srv.Close()
+	p := Portal{Kind: KindJeecg, BaseURL: srv.URL, IntrospectPath: "/i/{token}", TimeoutMS: 2000}
+	id, err := Introspect(context.Background(), p, "aaa.bbb.ccc")
+	if err != nil || id.Valid || id.Reason != "token验证失败" {
+		t.Fatalf("401 结论归一错误: %+v %v", id, err)
+	}
+	if id, err := Introspect(context.Background(), p, "not-a-jwt"); err != nil || id.Valid {
+		t.Fatalf("畸形令牌应判无效: %+v %v", id, err)
+	}
+}
+
+func TestRuoYiIntrospect(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte(`{"code":200,"msg":"ok","user":{"userName":"ruoyi","nickName":"若依","dept":{"deptId":103,"deptName":"研发部门"}},"roles":["admin"]}`))
+	}))
+	defer srv.Close()
+	p := Portal{Kind: KindRuoYi, BaseURL: srv.URL, TimeoutMS: 2000}
+	id, err := Introspect(context.Background(), p, "aaa.bbb.ccc")
+	if err != nil || !id.Valid || id.Username != "ruoyi" || id.OrgCode != "103" {
+		t.Fatalf("ruoyi 归一身份不符: %+v %v", id, err)
+	}
+	if gotAuth != "Bearer aaa.bbb.ccc" {
+		t.Fatalf("ruoyi 应走 Bearer 头: %q", gotAuth)
+	}
+}

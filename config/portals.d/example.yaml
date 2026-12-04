@@ -1,0 +1,17 @@
+# 门户接线样例。复制为 *.local.yaml 并修改（*.local.yaml 已 gitignore）。
+# 新增门户类型：在 internal/portal/ 新增 <kind>.go 实现 Provider 并 registerProvider。
+portals:
+  - name: jeecgboot
+    enabled: false
+    kind: jeecg
+    base_url: http://127.0.0.1:8080/jeecg-boot
+    introspect_path: /sys/thirdLogin/getLoginUser/{token}/{thirdType}/{tenantId}
+    third_type: dataportal
+    tenant_id: "0"
+    timeout_ms: 5000
+
+  - name: ruoyi
+    enabled: false
+    kind: ruoyi
+    base_url: http://127.0.0.1:8082
+    timeout_ms: 5000
