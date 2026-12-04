@@ -1,0 +1,13 @@
+root = "."
+tmp_dir = "tmp"
+
+[build]
+cmd = "go build -o ./tmp/main ./cmd/whotokend"
+bin = "./tmp/main"
+full_bin = ""
+log = "tmp/build-errors.log"
+delay = 500
+stop_on_error = true
+include_ext = ["go", "html", "yaml", "yml"]
+exclude_dir = ["tmp", "internal/web/static"]
+exclude_regex = ["_test.go"]
