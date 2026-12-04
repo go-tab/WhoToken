@@ -24,7 +24,7 @@ air:
 		cd $(BACKEND_DIR) && CGO_ENABLED=0 go run ./cmd/whotokend; \
 	fi
 
-# 前端 pnpm + React dev server（:5180），/v1 代理到后端 :19080。
+# 前端 pnpm + React dev server（:15180，基座 /whotoken/），/v1 代理到后端 :19080。
 dev:
 	cd $(FRONTEND_DIR) && $(PNPM) install && $(PNPM) dev
 

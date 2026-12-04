@@ -21,7 +21,7 @@
 
 1. **Go module**：`go get github.com/go-tab/whotoken@<版本>`，公开包 `client`（HTTP 客户端、请求/响应类型）。
 2. **HTTP API**：`GET /healthz`、`GET /v1/portals`、`POST /v1/introspect`，见 [`docs/contract.md`](docs/contract.md)。
-3. **Web 调试台**：服务根路径 `/` 提供静态单页，仅供本地调试。
+3. **Web 调试台**：服务路径 `/whotoken/` 提供静态单页，仅供本地调试。
 
 契约变更先在 `docs/contract.md` 定稿并发版，再被宿主升级消费。
 
@@ -46,13 +46,13 @@
 make air
 ```
 
-前端调试台（pnpm + React dev server，`:5180`，`/v1` 代理到后端）：
+前端调试台（pnpm + React dev server，`:15180`，基座 `/whotoken/`，`/v1` 代理到后端）：
 
 ```bash
 make dev
 ```
 
-打开 `http://127.0.0.1:5180/`，填入服务 token `dev-token`，载入门户后粘贴 `jeecgtoken` 即可解析。两个命令分别在两个终端运行；未安装 `air` 时 `make air` 自动回退 `go run`。
+打开 `http://127.0.0.1:15180/whotoken/`，填入服务 token `dev-token`，载入门户后粘贴 `jeecgtoken` 即可解析。两个命令分别在两个终端运行；未安装 `air` 时 `make air` 自动回退 `go run`。
 
 生产/打包构建（先构建前端再编译后端，调试台随二进制分发）：
 

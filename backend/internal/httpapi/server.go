@@ -37,7 +37,15 @@ func New(portals map[string]portal.Portal, token string, webFS fs.FS) http.Handl
 
 	if webFS != nil {
 		if sub, err := fs.Sub(webFS, "static"); err == nil {
-			mux.Handle("/", http.FileServer(http.FS(sub)))
+			fileServer := http.FileServer(http.FS(sub))
+			mux.Handle("/whotoken/", http.StripPrefix("/whotoken/", fileServer))
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/" {
+					http.Redirect(w, r, "/whotoken/", http.StatusFound)
+					return
+				}
+				http.NotFound(w, r)
+			})
 		}
 	}
 	return mux
