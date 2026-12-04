@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/go-tab/whotoken/internal/httpapi"
-	"github.com/go-tab/whotoken/internal/portal"
-	"github.com/go-tab/whotoken/internal/web"
+	"github.com/go-tab/whotoken/backend/internal/httpapi"
+	"github.com/go-tab/whotoken/backend/internal/portal"
+	"github.com/go-tab/whotoken/backend/internal/web"
 )
 
 func env(key, fallback string) string {

@@ -11,7 +11,7 @@
 
 - 宿主只发一个「门户名 + 令牌」给 WhoToken，拿回归一化的身份（用户名、组织、部门、角色）；
 - 门户地址、验真路径、插件类型全部由 WhoToken 侧配置驱动，宿主不认识任何具体门户产品；
-- 自带 web 调试台，可直接粘贴令牌查看验真效果，不必在宿主里埋调试入口。
+- 自带 pnpm + React 的 web 调试台，可直接粘贴令牌查看验真效果，不必在宿主里埋调试入口。
 
 **边界**：WhoToken 只回答「这个令牌是谁」，不签发宿主会话、不建宿主账号、不做宿主权限映射；这些业务语义留在宿主。服务默认只监听回环地址，不对公网开放。
 
@@ -25,41 +25,49 @@
 
 契约变更先在 `docs/contract.md` 定稿并发版，再被宿主升级消费。
 
-## 组成
+## 目录结构
 
 | 路径 | 作用 |
 | --- | --- |
-| `client/` | 公开 exports：纯 Go HTTP 客户端与归一身份类型 |
-| `internal/portal/` | 门户插件注册表、配置加载、验真归一（jeecg / ruoyi 等） |
-| `internal/httpapi/` | `/healthz`、`/v1/portals`、`/v1/introspect`，Bearer token fail-closed |
-| `cmd/whotokend/` | 独立验真服务二进制，内嵌 web 调试台 |
-| `internal/web/static/` | 调试台静态资源（`go:embed`，无前端构建链） |
-| `config/portals.d/` | 门户接线配置样例（drop-in，每个文件一份） |
+| `client/` | 公开 exports：纯 Go HTTP 客户端与归一身份类型（仓库根，import 路径稳定） |
+| `backend/cmd/whotokend/` | 独立验真服务二进制，内嵌 web 调试台 |
+| `backend/internal/portal/` | 门户插件注册表、配置加载、验真归一（jeecg / ruoyi 等） |
+| `backend/internal/httpapi/` | `/healthz`、`/v1/portals`、`/v1/introspect`，Bearer token fail-closed |
+| `backend/internal/web/static/` | 前端构建产物落点（`go:embed`），只保留 `.gitkeep` 进版本库 |
+| `backend/config/portals.d/` | 门户接线配置样例（drop-in，每个文件一份） |
+| `frontend/` | pnpm + React + Vite 调试台源码（标准独立 web 服务） |
 | `docs/contract.md` | HTTP 契约真源 |
 
-## 安装与启动
+## 本地开发
 
-宿主侧：
+后端热重载（默认 `127.0.0.1:19080`，开发 token `dev-token`）：
 
 ```bash
-go get github.com/go-tab/whotoken@latest
+make air
 ```
 
-验真服务本体（纯 Go，`CGO_ENABLED=0`）：
+前端调试台（pnpm + React dev server，`:5180`，`/v1` 代理到后端）：
+
+```bash
+make dev
+```
+
+打开 `http://127.0.0.1:5180/`，填入服务 token `dev-token`，载入门户后粘贴 `jeecgtoken` 即可解析。两个命令分别在两个终端运行；未安装 `air` 时 `make air` 自动回退 `go run`。
+
+生产/打包构建（先构建前端再编译后端，调试台随二进制分发）：
 
 ```bash
 make build
-WHOTOKEN_LISTEN=127.0.0.1:19080 \
-WHOTOKEN_CONFIG=./config/portals.d \
+WHOTOKEN_CONFIG=$(pwd)/backend/config/portals.d \
 WHOTOKEN_TOKEN=change-me \
 ./whotokend
+curl -s http://127.0.0.1:19080/healthz
 ```
 
-健康检查与调试台：
+宿主侧只需：
 
 ```bash
-curl -s http://127.0.0.1:19080/healthz
-open http://127.0.0.1:19080/
+go get github.com/go-tab/whotoken@latest
 ```
 
 ## Go module 用法
@@ -90,7 +98,7 @@ func main() {
 
 ## 配置
 
-`config/portals.d/*.yaml`，每个文件是一份独立配置：
+`backend/config/portals.d/*.yaml`，每个文件是一份独立配置：
 
 ```yaml
 portals:
@@ -104,10 +112,10 @@ portals:
     timeout_ms: 5000
 ```
 
-新增门户类型 = 在 `internal/portal/` 新增一个 `<kind>.go`，实现 `Provider` 并调用 `registerProvider`，公共文件零改动。
+新增门户类型 = 在 `backend/internal/portal/` 新增一个 `<kind>.go`，实现 `Provider` 并调用 `registerProvider`，公共文件零改动。
 
 ## 校验
 
 ```bash
-make check
+make check   # go vet + go test + 前端 type-check
 ```

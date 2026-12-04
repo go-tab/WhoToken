@@ -3,4 +3,8 @@
 *.out
 coverage.out
 .DS_Store
-config/portals.d/*.local.yaml
+backend/config/portals.d/*.local.yaml
+frontend/node_modules/
+frontend/dist/
+backend/internal/web/static/*
+!backend/internal/web/static/.gitkeep

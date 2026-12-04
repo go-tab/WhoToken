@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/go-tab/whotoken/internal/portal"
+	"github.com/go-tab/whotoken/backend/internal/portal"
 )
 
 type Server struct {

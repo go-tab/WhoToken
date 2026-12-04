@@ -1,5 +1,6 @@
-:root { color-scheme: light dark; font-family: system-ui, -apple-system, "PingFang SC", sans-serif; }
-body { margin: 0; padding: 24px; background: #f6f7f9; color: #1f2329; }
+:root { font-family: system-ui, -apple-system, "PingFang SC", sans-serif; color: #1f2329; background: #f6f7f9; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 24px; }
 header h1 { margin: 0 0 4px; font-size: 22px; }
 header p { margin: 0 0 20px; opacity: .7; }
 main { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
@@ -7,7 +8,7 @@ main { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)
 .card.wide { grid-column: 1 / -1; }
 h2 { margin: 0 0 12px; font-size: 15px; }
 label { display: block; margin-bottom: 12px; font-size: 13px; }
-input, select, textarea { width: 100%; box-sizing: border-box; margin-top: 6px; padding: 8px 10px; border: 1px solid #dcdfe6; border-radius: 6px; font: inherit; }
+input, select, textarea { width: 100%; margin-top: 6px; padding: 8px 10px; border: 1px solid #dcdfe6; border-radius: 6px; font: inherit; }
 textarea { resize: vertical; font-family: ui-monospace, monospace; font-size: 12px; }
 button { padding: 8px 14px; border: 1px solid #dcdfe6; border-radius: 6px; background: #fff; cursor: pointer; font: inherit; }
 button.primary { background: #1677ff; border-color: #1677ff; color: #fff; }
@@ -18,15 +19,8 @@ code { background: #f2f3f5; padding: 1px 4px; border-radius: 3px; }
 dl { display: grid; grid-template-columns: 90px 1fr; gap: 6px 10px; margin: 0; font-size: 13px; }
 dt { opacity: .6; }
 dd { margin: 0; word-break: break-all; font-family: ui-monospace, monospace; font-size: 12px; }
-.result { line-height: 1.7; }
 .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 12px; margin-right: 8px; }
 .badge.ok { background: #e8ffea; color: #1a7f37; }
 .badge.bad { background: #ffece8; color: #c41d1d; }
-pre { background: #f6f7f9; border-radius: 6px; padding: 12px; overflow: auto; max-height: 360px; font-size: 12px; }
-@media (prefers-color-scheme: dark) {
-  body { background: #17171a; color: #e6e6e6; }
-  .card { background: #202024; border-color: #303036; }
-  input, select, textarea, button { background: #2a2a2e; color: inherit; border-color: #3a3a40; }
-  button.primary { background: #1677ff; border-color: #1677ff; }
-  code, pre { background: #2a2a2e; }
-}
+pre { background: #f6f7f9; border-radius: 6px; padding: 12px; overflow: auto; max-height: 320px; font-size: 12px; }
+.error { color: #c41d1d; font-size: 13px; }

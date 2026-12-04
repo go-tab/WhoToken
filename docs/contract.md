@@ -79,7 +79,7 @@
 
 ## 配置格式
 
-`WHOTOKEN_CONFIG` 指向目录（扫描 `*.yaml`/`*.yml`）或单文件；字段：
+`WHOTOKEN_CONFIG` 指向目录（扫描 `*.yaml`/`*.yml`）或单文件，本地开发默认 `backend/config/portals.d`；字段：
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
