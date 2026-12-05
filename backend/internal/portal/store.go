@@ -83,8 +83,10 @@ func openDB() (*sql.DB, error) {
 }
 
 func initSchema(db *sql.DB) error {
-	if _, err := db.Exec(portalTableSQL); err != nil {
-		return fmt.Errorf("初始化数据库失败: %w", err)
+	for _, stmt := range []string{portalTableSQL, apiTableSQL, metaTableSQL, apiIndexSQL} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("初始化数据库失败: %w", err)
+		}
 	}
 	hasCategory, err := hasColumn(db, "category")
 	if err != nil {
@@ -252,6 +254,9 @@ func DeletePortal(name string) error {
 	}
 	if affected == 0 {
 		return fmt.Errorf("%w: %q", ErrNotFound, name)
+	}
+	if err := deleteAPIsForPortal(db, name); err != nil {
+		return err
 	}
 	return nil
 }

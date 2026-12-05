@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -265,5 +266,115 @@ func TestRuoYiIntrospect(t *testing.T) {
 	}
 	if gotAuth != "Bearer aaa.bbb.ccc" {
 		t.Fatalf("ruoyi 应走 Bearer 头: %q", gotAuth)
+	}
+}
+
+func TestAPIStarterAndCRUD(t *testing.T) {
+	t.Setenv(envConfigKey, t.TempDir())
+	setTestDB(t)
+
+	p := Portal{
+		Name: "jeecg-3.8.3-dataportal", Kind: KindJeecg,
+		BaseURL: "http://127.0.0.1:8080/jeecg-boot", IntrospectPath: "/i/{token}", Enabled: true,
+	}
+	if err := EnsureStarterAPI(p); err != nil {
+		t.Fatalf("EnsureStarterAPI: %v", err)
+	}
+	if err := EnsureStarterAPI(p); err != nil {
+		t.Fatalf("重复 EnsureStarterAPI: %v", err)
+	}
+	apis, err := ListAPIs(p.Name)
+	if err != nil {
+		t.Fatalf("ListAPIs: %v", err)
+	}
+	if len(apis) != 1 || apis[0].Name != "introspect" || apis[0].Path != "/i/{token}" {
+		t.Fatalf("起始接口应只生成一条: %+v", apis)
+	}
+
+	created, err := CreateAPI(p.Name, APIInput{
+		Name: "identity", DisplayName: "身份信息", Purpose: "身份", Method: "post",
+		Path: "/sys/user/info", HeadersJSON: `{"X-Token":"{token}"}`, Enabled: true, SortOrder: 2,
+	})
+	if err != nil {
+		t.Fatalf("CreateAPI: %v", err)
+	}
+	if created.Method != http.MethodPost || created.HeadersJSON != `{"X-Token":"{token}"}` {
+		t.Fatalf("创建结果不符: %+v", created)
+	}
+
+	updated, err := UpdateAPI(p.Name, "identity", APIInput{
+		DisplayName: "身份信息改", Purpose: "身份", Method: http.MethodPut,
+		Path: "/sys/user/info/v2", Enabled: false, SortOrder: 3,
+	})
+	if err != nil {
+		t.Fatalf("UpdateAPI: %v", err)
+	}
+	if updated.Method != http.MethodPut || updated.Enabled || updated.SortOrder != 3 {
+		t.Fatalf("更新结果不符: %+v", updated)
+	}
+	if got, err := GetAPI(p.Name, "identity"); err != nil || got.DisplayName != "身份信息改" {
+		t.Fatalf("更新未持久化: %+v %v", got, err)
+	}
+
+	if err := DeleteAPI(p.Name, "identity"); err != nil {
+		t.Fatalf("DeleteAPI: %v", err)
+	}
+	if err := DeleteAPI(p.Name, "introspect"); err != nil {
+		t.Fatalf("DeleteAPI introspect: %v", err)
+	}
+	if err := EnsureStarterAPI(p); err != nil {
+		t.Fatalf("删光后 EnsureStarterAPI: %v", err)
+	}
+	apis, err = ListAPIs(p.Name)
+	if err != nil || len(apis) != 0 {
+		t.Fatalf("删除后不应自动重建起始接口: %+v %v", apis, err)
+	}
+}
+
+func TestAPIValidation(t *testing.T) {
+	t.Setenv(envConfigKey, t.TempDir())
+	setTestDB(t)
+
+	for _, bad := range []APIInput{
+		{Name: "坏标识", Method: http.MethodGet, Path: "/x"},
+		{Name: "ok", Method: http.MethodGet, Path: "http://evil.example/x"},
+		{Name: "ok", Method: "TRACE", Path: "/x"},
+		{Name: "ok", Method: http.MethodGet, Path: "/x", HeadersJSON: `{"X":1}`},
+	} {
+		if _, err := CreateAPI("demo", bad); err == nil {
+			t.Fatalf("非法接口应被拒绝: %+v", bad)
+		}
+	}
+}
+
+func TestInvokeAPIMasksToken(t *testing.T) {
+	var gotPath, gotTokenHeader string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotTokenHeader = r.Header.Get("X-Token")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	p := Portal{Name: "demo", Kind: KindJeecg, BaseURL: srv.URL, ThirdType: "dataportal", TenantID: "0", TimeoutMS: 2000}
+	a := PortalAPI{
+		Name: "verify", Method: http.MethodGet,
+		Path: "/i/{token}/{thirdType}/{tenantId}", HeadersJSON: `{"X-Token":"{token}"}`,
+	}
+	result, err := InvokeAPI(context.Background(), p, a, "aaa.bbb.ccc")
+	if err != nil {
+		t.Fatalf("InvokeAPI: %v", err)
+	}
+	if gotPath != "/i/aaa.bbb.ccc/dataportal/0" || gotTokenHeader != "aaa.bbb.ccc" {
+		t.Fatalf("占位符替换不符: path=%q header=%q", gotPath, gotTokenHeader)
+	}
+	if result.Status != http.StatusOK || result.Body != `{"ok":true}` {
+		t.Fatalf("调试结果不符: %+v", result)
+	}
+	if !strings.Contains(result.RequestPreview, "<JWT>") || strings.Contains(result.RequestPreview, "aaa.bbb.ccc") {
+		t.Fatalf("请求预览必须给令牌打码: %q", result.RequestPreview)
+	}
+	if _, err := InvokeAPI(context.Background(), p, PortalAPI{Method: http.MethodGet, Path: "http://evil.example/{token}"}, "aaa.bbb.ccc"); err == nil {
+		t.Fatal("绝对地址接口应被拒绝")
 	}
 }

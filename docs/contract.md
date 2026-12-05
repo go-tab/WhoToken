@@ -146,6 +146,114 @@
 | 500 | `PORTAL_CONFIG_ERROR` | 配置加载失败 |
 | 502 | `PORTAL_UPSTREAM_ERROR` | 门户不可达或响应格式异常 |
 
+## 单实例页面与接口列表
+
+调试台是两级页面：
+
+- `GET /whotoken/`：配置清单（实例列表）；
+- `GET /whotoken/portals/{name}`：单实例详情操作页，左侧是接口列表、右侧是选中接口的编辑与调试。
+
+详情路径是前端路由，静态服务对 `/whotoken/portals/*` 回退到 `index.html`，可直接刷新、分享、前进/后退；`{name}` 需 URL 编码。
+
+一个实例可登记多条**外部接口**（验真、身份、组织等），全部存在配置库中；实例配置本身仍按默认配置（YAML）+ 自定义配置合并。接口清单不参与 `/v1/introspect` 的验真流程，只用于管理、请求预览和调试调用。
+
+### GET /v1/portals/{name}/apis
+
+返回实例信息与接口清单。首次访问某实例时写入一条由该实例验真配置派生的起始接口（只写一次，删除后不重建）。
+
+```json
+{
+  "code": 0,
+  "message": "ok",
+  "data": {
+    "portal": { "name": "jeecg-3.8.3-dataportal", "base_url": "http://127.0.0.1:8080/jeecg-boot" },
+    "apis": [
+      {
+        "id": 1,
+        "portal_name": "jeecg-3.8.3-dataportal",
+        "name": "introspect",
+        "display_name": "令牌验真",
+        "purpose": "验真",
+        "method": "GET",
+        "path": "/sys/thirdLogin/getLoginUser/{token}/{thirdType}/{tenantId}",
+        "headers_json": "{}",
+        "body_template": "",
+        "description": "由实例验真配置生成，可按需修改。",
+        "enabled": true,
+        "sort_order": 0,
+        "updated_at": "2026-12-05T00:00:00Z"
+      }
+    ]
+  }
+}
+```
+
+接口字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` | 自增主键 |
+| `portal_name` | 所属实例名 |
+| `name` | 接口标识，同一实例内唯一；也是更新/删除/调试的路径键 |
+| `display_name` | 页面显示名 |
+| `purpose` | 用途标签，如 验真 / 身份 / 组织 / 自定义 |
+| `method` | `GET`/`POST`/`PUT`/`PATCH`/`DELETE`/`HEAD` |
+| `path` | 以 `/` 开头的路径模板，支持 `{token}`、`{thirdType}`、`{tenantId}` |
+| `headers_json` | 附加请求头 JSON 对象，值支持同样的占位符 |
+| `body_template` | 请求体模板（POST/PUT/PATCH 时发送），支持同样的占位符 |
+| `description` | 说明 |
+| `enabled` | 是否启用 |
+| `sort_order` | 排序值，小的在前 |
+| `updated_at` | 最后修改时间 |
+
+### POST /v1/portals/{name}/apis
+
+新增一条接口，请求体同上（不含 `id`/`portal_name`/`updated_at`）。`201` 返回新增后的接口对象。
+
+### PUT /v1/portals/{name}/apis/{api}
+
+修改一条接口。路径中的 `api` 是接口标识，不允许通过请求体改名；请求体字段同 `POST`。
+
+### DELETE /v1/portals/{name}/apis/{api}
+
+删除一条接口。删除实例时其接口一并清理。
+
+### POST /v1/portals/{name}/apis/{api}/debug
+
+用令牌调用所选外部接口，返回原始响应。请求体：
+
+```json
+{ "token": "<门户 JWT>" }
+```
+
+兼容别名 `jeecgtoken`。响应 `data`：
+
+```json
+{
+  "status": 200,
+  "elapsed_ms": 12,
+  "request_preview": "GET http://127.0.0.1:8080/jeecg-boot/sys/thirdLogin/getLoginUser/<JWT>/dataportal/0",
+  "body": "{\"success\":true}",
+  "truncated": false
+}
+```
+
+约束：
+
+- 目标地址由实例的 `base_url` + 接口 `path` 拼出，不接受请求体传绝对地址；
+- 请求预览里的令牌一律打码为 `<JWT>`，服务端日志不记录令牌明文；
+- 响应体最多返回 64 KiB，`truncated=true` 表示已截断；
+- 超时取实例的 `timeout_ms`；IP 限流与 `/v1/introspect` 相同。
+
+补充错误状态：
+
+| HTTP | code | 含义 |
+| --- | --- | --- |
+| 400 | `PORTAL_SAVE_ERROR` | 接口字段校验或保存失败 |
+| 404 | `PORTAL_UNKNOWN` | 实例或接口不存在 |
+| 429 | `PORTAL_RATE_LIMITED` | 触发 IP 限流 |
+| 502 | `PORTAL_UPSTREAM_ERROR` | 接口不可达或请求构造失败 |
+
 ## 配置来源
 
 ### YAML demo

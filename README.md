@@ -13,7 +13,7 @@
 
 - 宿主只发一个「门户名 + 令牌」，拿回归一身份；
 - 门户地址、验真路径、插件类型全部由 WhoToken 侧配置驱动；
-- 自带 web 调试台，可管理配置、查看请求预览和处理流程、粘贴令牌验证；
+- 自带 web 调试台：配置清单进入单实例详情页，管理该实例的多条外部接口（验真、身份、组织），查看请求预览、处理流程并粘贴令牌验证；
 - 拿到的身份由宿主自己投影成页面变量，WhoToken 不做用户映射、不做权限映射。
 
 **边界**：WhoToken 默认只监听回环地址，不对公网开放。当前阶段不启用自身鉴权；如果以后做企业级共享服务，再把鉴权作为独立阶段加回来。
@@ -23,7 +23,7 @@
 宿主通过**发布版本**单向消费，不引用本仓源码：
 
 1. **Go module**：`go get github.com/go-tab/whotoken@<版本>`，公开包 `client`。
-2. **HTTP API**：见 [`docs/contract.md`](docs/contract.md)。
+2. **HTTP API**：见 [`docs/contract.md`](docs/contract.md)（含单实例接口列表与调试调用）。
 3. **Web 调试台**：服务路径 `/whotoken/` 提供静态单页。
 
 契约变更先在 `docs/contract.md` 定稿并发版，再被宿主升级消费。
@@ -34,7 +34,7 @@
 | --- | --- |
 | `client/` | 公开 Go 客户端与归一身份类型（仓库根，import 路径稳定） |
 | `backend/cmd/whotokend/` | 独立验真工具二进制 |
-| `backend/internal/portal/` | 插件注册表、YAML/SQLite 配置合并、SQLite CRUD、验真归一 |
+| `backend/internal/portal/` | 插件注册表、YAML/SQLite 配置合并、接口登记与调试调用、验真归一 |
 | `backend/internal/httpapi/` | `/healthz`、`/v1/portals`、`/v1/introspect` 与配置 CRUD |
 | `backend/internal/web/static/` | 前端构建产物落点（`go:embed`），只保留 `.gitkeep` 进版本库 |
 | `backend/config/portals.d/` | 默认配置目录（YAML demo，页面只读） |
@@ -58,18 +58,21 @@ make air
 make dev
 ```
 
-打开 `http://127.0.0.1:15180/whotoken/`。页面自动载入门户配置，不需要填服务 token。左侧按分类列出平台实例，并标记来源：
+打开 `http://127.0.0.1:15180/whotoken/` 进入**配置清单**，页面自动载入配置，不需要填服务 token：
 
-- 「默认」：随仓库自带的配置，只读；
-- 「自定义」：通过页面「新增」创建，可编辑、删除。
+- 「新增」创建实例；点击实例名或「进入详情」打开该实例的独立详情页 `/whotoken/portals/<name>`；
+- 「默认」是随仓库自带的配置（只读），「自定义」是页面「新增」创建的配置（可编辑、删除）；
+- 详情页可直接刷新、分享、浏览器前进/后退，静态服务会把该路径兜底到单页入口。
 
-右侧显示服务地址、请求预览、处理流程、令牌输入和验真结果。点击「新增」即可创建配置；自定义配置可编辑、删除，默认配置不受影响。
+单实例详情页左侧是**接口列表**，可「新增」验真、身份、组织等外部接口；右侧是选中接口的编辑表单、请求预览、令牌输入与解析结果。首次进入会按实例的验真配置生成一条起始接口，之后可自由增删改。
 
 未安装 `air` 时 `make air` 自动回退 `go run`。
 
 ## 配置来源（实现说明）
 
 页面统一用「默认」/「自定义」区分配置；使用者不需要关心底层是 YAML 还是 SQLite。以下为实现说明。
+
+单实例详情页里的接口列表是管理后台新增的数据，统一存在 `WHOTOKEN_DB` 指向的配置库中（`portal_apis` 表）；实例配置本身仍按上述双来源合并。接口只用于管理、请求预览与调试调用，不改变 `/v1/introspect` 的验真行为。
 
 ### 默认配置（YAML demo）
 
@@ -152,7 +155,7 @@ cd whotoken
 curl -s http://127.0.0.1:19080/whotoken/
 ```
 
-`start.sh` 自动绑定包内 `web/`、`config/portals.d/`、`data/whotoken.db`。`/whotoken/` 与 `/v1/*` 都由同一个 `whotokend` 提供，不需要 nginx。交叉编译可用 `GOOS=linux GOARCH=amd64 make package`。
+`start.sh` 自动绑定包内 `web/`、`config/portals.d/`、`data/whotoken.db`。`/whotoken/`、`/whotoken/portals/<name>` 与 `/v1/*` 都由同一个 `whotokend` 提供，详情页路径回退到单页入口，不需要 nginx。交叉编译可用 `GOOS=linux GOARCH=amd64 make package`。
 
 ## Go module 用法
 

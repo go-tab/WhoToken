@@ -29,6 +29,48 @@ export interface PortalDraft {
   extra_json: string;
 }
 
+export interface PortalAPI {
+  id: number;
+  portal_name: string;
+  name: string;
+  display_name: string;
+  purpose: string;
+  method: string;
+  path: string;
+  headers_json: string;
+  body_template: string;
+  description: string;
+  enabled: boolean;
+  sort_order: number;
+  updated_at: string;
+}
+
+export interface APIDraft {
+  name: string;
+  display_name: string;
+  purpose: string;
+  method: string;
+  path: string;
+  headers_json: string;
+  body_template: string;
+  description: string;
+  enabled: boolean;
+  sort_order: string;
+}
+
+export interface PortalAPIsData {
+  portal: PortalView;
+  apis: PortalAPI[];
+}
+
+export interface DebugResult {
+  status: number;
+  elapsed_ms: number;
+  request_preview: string;
+  body: string;
+  truncated: boolean;
+}
+
 export interface Identity {
   valid: boolean;
   username?: string;

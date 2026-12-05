@@ -35,26 +35,42 @@ func New(webFS fs.FS, webDir string) http.Handler {
 	mux.HandleFunc("POST /v1/portals", s.createPortal)
 	mux.HandleFunc("PUT /v1/portals/{name}", s.updatePortal)
 	mux.HandleFunc("DELETE /v1/portals/{name}", s.deletePortal)
+	mux.HandleFunc("GET /v1/portals/{name}/apis", s.listAPIs)
+	mux.HandleFunc("POST /v1/portals/{name}/apis", s.createAPI)
+	mux.HandleFunc("PUT /v1/portals/{name}/apis/{api}", s.updateAPI)
+	mux.HandleFunc("DELETE /v1/portals/{name}/apis/{api}", s.deleteAPI)
+	mux.HandleFunc("POST /v1/portals/{name}/apis/{api}/debug", s.debugAPI)
 	mux.HandleFunc("POST /v1/introspect", s.introspect)
 
+	var staticFS fs.FS
 	if webDir != "" {
 		if info, err := os.Stat(webDir); err == nil && info.IsDir() {
 			log.Printf("web static from disk: %s -> /whotoken/", webDir)
-			mountWeb(mux, http.FileServer(http.Dir(webDir)))
-			return mux
+			staticFS = os.DirFS(webDir)
+		} else {
+			log.Printf("web static dir %q 不存在，回退内嵌资源", webDir)
 		}
-		log.Printf("web static dir %q 不存在，回退内嵌资源", webDir)
 	}
-	if webFS != nil {
+	if staticFS == nil && webFS != nil {
 		if sub, err := fs.Sub(webFS, "static"); err == nil {
-			mountWeb(mux, http.FileServer(http.FS(sub)))
+			staticFS = sub
 		}
+	}
+	if staticFS != nil {
+		mountWeb(mux, staticFS)
 	}
 	return mux
 }
 
-func mountWeb(mux *http.ServeMux, fileServer http.Handler) {
-	mux.Handle("/whotoken/", http.StripPrefix("/whotoken/", fileServer))
+func mountWeb(mux *http.ServeMux, staticFS fs.FS) {
+	fileServer := http.FileServer(http.FS(staticFS))
+	mux.Handle("/whotoken/", http.StripPrefix("/whotoken/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isPortalDetailPath(r.URL.Path) {
+			serveIndex(w, r, staticFS)
+			return
+		}
+		fileServer.ServeHTTP(w, r)
+	})))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
 			http.Redirect(w, r, "/whotoken/", http.StatusFound)
@@ -62,6 +78,23 @@ func mountWeb(mux *http.ServeMux, fileServer http.Handler) {
 		}
 		http.NotFound(w, r)
 	})
+}
+
+// isPortalDetailPath 判断是否为单实例详情页路由；静态资源仍交给 FileServer。
+func isPortalDetailPath(path string) bool {
+	clean := strings.TrimPrefix(path, "/")
+	return clean == "portals" || strings.HasPrefix(clean, "portals/")
+}
+
+func serveIndex(w http.ResponseWriter, r *http.Request, staticFS fs.FS) {
+	data, err := fs.ReadFile(staticFS, "index.html")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

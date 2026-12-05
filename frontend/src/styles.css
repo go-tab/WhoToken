@@ -16,7 +16,7 @@ header p { margin: 0 0 20px; opacity: .7; }
 .card-actions, .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
 h2 { margin: 0 0 12px; font-size: 15px; }
 label { display: block; margin-bottom: 12px; font-size: 13px; }
-input, textarea { width: 100%; margin-top: 6px; padding: 8px 10px; border: 1px solid #dcdfe6; border-radius: 6px; font: inherit; }
+input, textarea, select { width: 100%; margin-top: 6px; padding: 8px 10px; border: 1px solid #dcdfe6; border-radius: 6px; font: inherit; }
 input[type="checkbox"] { width: auto; margin-right: 6px; }
 textarea { resize: vertical; font-family: ui-monospace, monospace; font-size: 12px; }
 button { padding: 8px 14px; border: 1px solid #dcdfe6; border-radius: 6px; background: #fff; cursor: pointer; font: inherit; }
@@ -75,7 +75,21 @@ pre { background: #f6f7f9; border-radius: 6px; padding: 12px; overflow: auto; ma
 .flow-list li strong { font-size: 13px; }
 .flow-list li p { margin: 4px 0 0; font-size: 12px; opacity: .75; line-height: 1.6; }
 
+.detail-layout { grid-template-columns: 270px 1fr; }
+.detail-head .breadcrumb { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; opacity: .75; }
+.detail-head dl { margin-top: 12px; }
+.api-list { display: grid; gap: 8px; }
+.api-item { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; }
+.api-item.active { background: #eef5ff; border-color: #1677ff; color: #0958d9; }
+.api-main { display: grid; gap: 2px; min-width: 0; }
+.api-path { font-size: 11px; opacity: .6; word-break: break-all; font-family: ui-monospace, monospace; }
+.api-meta { flex-shrink: 0; }
+.purpose-badge { display: inline-block; font-size: 11px; padding: 2px 6px; border-radius: 8px; background: #fff7e8; color: #a4600a; }
+.flow-card summary { cursor: pointer; font-size: 14px; font-weight: 600; }
+.flow-card[open] summary { margin-bottom: 12px; }
+
 @media (max-width: 680px) {
+  .detail-layout { grid-template-columns: 1fr; }
   body { padding: 16px; }
   .layout { grid-template-columns: 1fr; }
   .sidebar { position: static; }

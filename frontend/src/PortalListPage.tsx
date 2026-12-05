@@ -1,0 +1,250 @@
+import { useCallback, useEffect, useState } from 'react';
+import { api } from './api';
+import type { ConfigSource, PortalDraft, PortalView } from './types';
+
+interface PortalsData { portals: PortalView[] }
+
+interface Props {
+  onOpen: (name: string) => void;
+}
+
+function sourceLabel(source: ConfigSource): string {
+  return source === 'yaml' ? '默认' : '自定义';
+}
+
+function emptyDraft(): PortalDraft {
+  return {
+    name: '',
+    display_name: '',
+    category: 'jeecgboot',
+    kind: 'jeecg',
+    base_url: '',
+    introspect_path: '/sys/thirdLogin/getLoginUser/{token}/{thirdType}/{tenantId}',
+    third_type: '',
+    tenant_id: '',
+    timeout_ms: '5000',
+    enabled: true,
+    extra_json: '{}',
+  };
+}
+
+function draftFromPortal(portal: PortalView): PortalDraft {
+  return {
+    name: portal.name,
+    display_name: portal.display_name,
+    category: portal.category,
+    kind: portal.kind,
+    base_url: portal.base_url,
+    introspect_path: portal.introspect_path,
+    third_type: portal.third_type,
+    tenant_id: portal.tenant_id,
+    timeout_ms: String(portal.timeout_ms),
+    enabled: portal.enabled,
+    extra_json: portal.extra_json,
+  };
+}
+
+export default function PortalListPage({ onOpen }: Props) {
+  const [portals, setPortals] = useState<PortalView[]>([]);
+  const [status, setStatus] = useState('尚未载入配置');
+  const [globalError, setGlobalError] = useState('');
+  const [draft, setDraft] = useState<PortalDraft | null>(null);
+  const [draftOriginalName, setDraftOriginalName] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const loadPortals = useCallback(async () => {
+    setStatus('载入中…');
+    setGlobalError('');
+    try {
+      const data = await api<PortalsData>('/v1/portals');
+      setPortals(data.portals);
+      setStatus(data.portals.length ? `已载入 ${data.portals.length} 个实例` : '还没有配置');
+    } catch (err) {
+      setStatus('载入失败');
+      setGlobalError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPortals();
+  }, [loadPortals]);
+
+  const updateDraft = (field: keyof PortalDraft, value: string | boolean) => {
+    setDraft((prev) => (prev ? { ...prev, [field]: value } : prev));
+  };
+
+  const saveDraft = async () => {
+    if (!draft) return;
+    setSaving(true);
+    setGlobalError('');
+    try {
+      const body = { ...draft, timeout_ms: Number(draft.timeout_ms) || 5000 };
+      if (draftOriginalName) {
+        await api<PortalView>(`/v1/portals/${encodeURIComponent(draftOriginalName)}`, { method: 'PUT', body });
+      } else {
+        await api<PortalView>('/v1/portals', { method: 'POST', body });
+      }
+      setDraft(null);
+      setDraftOriginalName('');
+      await loadPortals();
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deleteByName = async (name: string) => {
+    if (!window.confirm(`删除配置「${name}」？默认配置不受影响。`)) return;
+    setGlobalError('');
+    try {
+      await api(`/v1/portals/${encodeURIComponent(name)}`, { method: 'DELETE' });
+      await loadPortals();
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <div className="app">
+      <header>
+        <h1>WhoToken 调试台</h1>
+        <p>配置清单：点击实例进入详情，管理该实例的接口并调试。</p>
+      </header>
+
+      <section className="card list-card">
+        <div className="card-heading">
+          <div>
+            <h2>配置清单</h2>
+            <span className="hint">同名配置只显示一条；自定义配置优先于默认配置</span>
+          </div>
+          <div className="toolbar">
+            <button type="button" onClick={() => void loadPortals()}>重新载入</button>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => { setDraft(emptyDraft()); setDraftOriginalName(''); }}
+            >
+              新增
+            </button>
+          </div>
+        </div>
+        <p className="hint">{status}</p>
+        {globalError && <p className="error">{globalError}</p>}
+        {portals.length ? (
+          <div className="table-scroll">
+            <table className="config-table">
+              <thead>
+                <tr>
+                  <th>实例名 / 显示名</th>
+                  <th>分类标签</th>
+                  <th>处理方式</th>
+                  <th>来源</th>
+                  <th>状态</th>
+                  <th>服务地址</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {portals.map((portal) => (
+                  <tr key={portal.name}>
+                    <td>
+                      <button type="button" className="link-button" onClick={() => onOpen(portal.name)}>
+                        {portal.name}
+                      </button>
+                      <div className="subtext">{portal.display_name || '—'}</div>
+                    </td>
+                    <td><span className="category-badge">{portal.category || '—'}</span></td>
+                    <td><span className="portal-kind">{portal.kind}</span></td>
+                    <td><span className={`source-badge ${portal.source}`}>{sourceLabel(portal.source)}</span></td>
+                    <td>
+                      <span className={`dot ${portal.enabled ? 'on' : ''}`} />
+                      {portal.enabled ? '启用' : '停用'}
+                    </td>
+                    <td className="address" title={portal.base_url}>{portal.base_url || '—'}</td>
+                    <td>
+                      <div className="row-actions">
+                        <button type="button" onClick={() => onOpen(portal.name)}>进入详情</button>
+                        {portal.source === 'sqlite' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => { setDraft(draftFromPortal(portal)); setDraftOriginalName(portal.name); }}
+                            >
+                              编辑
+                            </button>
+                            <button type="button" onClick={() => void deleteByName(portal.name)}>删除</button>
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="hint">暂无配置。点击「新增」创建一条。</p>
+        )}
+      </section>
+
+      {draft && (
+        <section className="card">
+          <h2>{draftOriginalName ? `编辑配置：${draftOriginalName}` : '新增配置'}</h2>
+          <p className="hint">实例名建议写成「平台族 + 版本 + 特殊配置」，例如 jeecg-3.8.3-dataportal；分类标签用于页面分组。</p>
+          <div className="form-grid">
+            <label>实例名
+              <input
+                value={draft.name}
+                disabled={Boolean(draftOriginalName)}
+                onChange={(event) => updateDraft('name', event.target.value)}
+                placeholder="jeecg-3.8.3-dataportal"
+              />
+            </label>
+            <label>显示名
+              <input value={draft.display_name} onChange={(event) => updateDraft('display_name', event.target.value)} placeholder="JeecgBoot 3.8.3 · 数据门户" />
+            </label>
+            <label>分类标签
+              <input value={draft.category} onChange={(event) => updateDraft('category', event.target.value)} placeholder="jeecgboot / ruoyi" />
+            </label>
+            <label>处理方式
+              <input value={draft.kind} onChange={(event) => updateDraft('kind', event.target.value)} placeholder="jeecg / ruoyi" />
+            </label>
+            <label>超时（毫秒）
+              <input value={draft.timeout_ms} onChange={(event) => updateDraft('timeout_ms', event.target.value)} />
+            </label>
+            <label className="wide-field">验真基址
+              <input value={draft.base_url} onChange={(event) => updateDraft('base_url', event.target.value)} placeholder="http://127.0.0.1:8080/jeecg-boot" />
+            </label>
+            <label className="wide-field">验真路径
+              <input value={draft.introspect_path} onChange={(event) => updateDraft('introspect_path', event.target.value)} />
+            </label>
+            <label>thirdType
+              <input value={draft.third_type} onChange={(event) => updateDraft('third_type', event.target.value)} />
+            </label>
+            <label>tenantId
+              <input value={draft.tenant_id} onChange={(event) => updateDraft('tenant_id', event.target.value)} />
+            </label>
+            <label className="wide-field">扩展字段 extra_json
+              <textarea rows={3} value={draft.extra_json} onChange={(event) => updateDraft('extra_json', event.target.value)} />
+            </label>
+            <label className="checkbox-field">
+              <input
+                type="checkbox"
+                checked={draft.enabled}
+                onChange={(event) => updateDraft('enabled', event.target.checked)}
+              />
+              启用该配置
+            </label>
+          </div>
+          <div className="actions">
+            <button type="button" className="primary" disabled={saving} onClick={() => void saveDraft()}>
+              {saving ? '保存中…' : '保存配置'}
+            </button>
+            <button type="button" onClick={() => { setDraft(null); setDraftOriginalName(''); }}>取消</button>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
