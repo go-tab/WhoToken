@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
-import type { Identity, PortalDraft, PortalView } from './types';
+import type { ConfigSource, Identity, PortalDraft, PortalView } from './types';
 import './styles.css';
 
 interface PortalsData { portals: PortalView[] }
@@ -21,6 +21,14 @@ function joinUrl(base: string, path: string): string {
   return `${base.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`;
 }
 
+function sourceLabel(source: ConfigSource): string {
+  return source === 'yaml' ? '默认' : '自定义';
+}
+
+function sourceDescription(source: ConfigSource): string {
+  return source === 'yaml' ? '默认配置，只读' : '自定义配置，可编辑';
+}
+
 function jeecgPath(portal: PortalView): string {
   const template = portal.introspect_path || '/sys/thirdLogin/getLoginUser/{token}/{thirdType}/{tenantId}';
   return template
@@ -36,7 +44,7 @@ const FLOWS: Record<string, PortalFlow> = {
     steps: [
       {
         title: '读取服务地址',
-        detail: '从 GET /v1/portals 拿到 base_url 与 introspect_path；地址来自 YAML demo 或 SQLite 配置。',
+        detail: '从配置清单拿到服务地址与验真路径；默认配置只读，自定义配置可编辑。',
       },
       {
         title: '填充路径占位符',
@@ -81,11 +89,11 @@ const FLOWS: Record<string, PortalFlow> = {
 
 const FALLBACK_FLOW: PortalFlow = {
   label: '通用验真',
-  intro: '当前 kind 还没有专属流程说明，页面按服务端插件的默认行为展示。',
+  intro: '当前处理方式还没有专属流程说明，页面按服务端插件的默认行为展示。',
   steps: [
     {
       title: '读取平台配置',
-      detail: '平台清单来自 GET /v1/portals；具体请求方式由服务端对应插件决定。',
+      detail: '平台清单来自配置清单；具体请求方式由服务端对应插件决定。',
     },
     {
       title: '提交令牌',
@@ -271,7 +279,7 @@ function App() {
   };
 
   const deleteByName = async (name: string) => {
-    if (!window.confirm(`删除 SQLite 配置「${name}」？YAML demo 不受影响。`)) return;
+    if (!window.confirm(`删除配置「${name}」？默认配置不受影响。`)) return;
     setGlobalError('');
     try {
       await api(`/v1/portals/${encodeURIComponent(name)}`, { method: 'DELETE' });
@@ -285,14 +293,14 @@ function App() {
     <div className="app">
       <header>
         <h1>WhoToken 调试台</h1>
-        <p>内部工具：按实例名区分接线，按 category 分类；YAML 是默认 demo，SQLite 是页面可编辑配置。</p>
+        <p>按实例名区分接线，按分类管理；默认配置只读，自定义配置可编辑。</p>
       </header>
       <div className="layout">
         <aside className="sidebar">
           <section className="side-card">
             <div className="toolbar">
               <button type="button" onClick={() => void loadPortals()}>重新载入</button>
-              <button type="button" className="primary" onClick={openCreate}>新增 SQLite 配置</button>
+              <button type="button" className="primary" onClick={openCreate}>新增</button>
             </div>
             <p className="hint">{status}</p>
             {globalError && <p className="error">{globalError}</p>}
@@ -325,7 +333,7 @@ function App() {
                           </span>
                           <span className="portal-meta">
                             <span className="portal-kind">{portal.kind}</span>
-                            <span className={`source-badge ${portal.source}`}>{portal.source}</span>
+                            <span className={`source-badge ${portal.source}`}>{sourceLabel(portal.source)}</span>
                           </span>
                         </button>
                       ))}
@@ -333,7 +341,7 @@ function App() {
                 ))}
               </div>
             ) : (
-              <p className="hint">没有配置。YAML demo 应保证至少有一条默认配置。</p>
+              <p className="hint">没有配置。可点击「新增」创建一条。</p>
             )}
           </nav>
         </aside>
@@ -342,7 +350,7 @@ function App() {
           <section className="card list-card">
             <div className="card-heading">
               <h2>配置清单</h2>
-              <span className="hint">同名配置只显示一条：YAML 后加载覆盖前加载，SQLite 覆盖 YAML</span>
+              <span className="hint">同名配置只显示一条；自定义配置优先于默认配置</span>
             </div>
             {portals.length ? (
               <div className="table-scroll">
@@ -351,7 +359,7 @@ function App() {
                     <tr>
                       <th>实例名 / 显示名</th>
                       <th>分类标签</th>
-                      <th>插件 kind</th>
+                      <th>处理方式</th>
                       <th>来源</th>
                       <th>状态</th>
                       <th>服务地址</th>
@@ -369,7 +377,7 @@ function App() {
                         </td>
                         <td><span className="category-badge">{portal.category || '—'}</span></td>
                         <td><span className="portal-kind">{portal.kind}</span></td>
-                        <td><span className={`source-badge ${portal.source}`}>{portal.source}</span></td>
+                        <td><span className={`source-badge ${portal.source}`}>{sourceLabel(portal.source)}</span></td>
                         <td>
                           <span className={`dot ${portal.enabled ? 'on' : ''}`} />
                           {portal.enabled ? '启用' : '停用'}
@@ -398,10 +406,10 @@ function App() {
 
           {draft && (
             <section className="card">
-              <h2>{draftOriginalName ? `编辑 SQLite 配置：${draftOriginalName}` : '新增 SQLite 配置'}</h2>
-              <p className="hint">实例名建议写成「平台族 + 版本 + 特殊配置」，例如 jeecg-3.8.3-dataportal；category 用于页面分类标签。</p>
+              <h2>{draftOriginalName ? `编辑配置：${draftOriginalName}` : '新增配置'}</h2>
+              <p className="hint">实例名建议写成「平台族 + 版本 + 特殊配置」，例如 jeecg-3.8.3-dataportal；分类标签用于页面分组。</p>
               <div className="form-grid">
-                <label>实例名 name
+                <label>实例名
                   <input
                     value={draft.name}
                     disabled={Boolean(draftOriginalName)}
@@ -412,10 +420,10 @@ function App() {
                 <label>显示名
                   <input value={draft.display_name} onChange={(event) => updateDraft('display_name', event.target.value)} placeholder="JeecgBoot 3.8.3 · 数据门户" />
                 </label>
-                <label>分类标签 category
+                <label>分类标签
                   <input value={draft.category} onChange={(event) => updateDraft('category', event.target.value)} placeholder="jeecgboot / ruoyi" />
                 </label>
-                <label>插件 kind
+                <label>处理方式
                   <input value={draft.kind} onChange={(event) => updateDraft('kind', event.target.value)} placeholder="jeecg / ruoyi" />
                 </label>
                 <label>超时（毫秒）
@@ -457,7 +465,7 @@ function App() {
           {!selected || !flow ? (
             <section className="card empty">
               <h2>选择一个平台实例</h2>
-              <p className="hint">在左侧或配置清单里选择一个实例查看地址、流程和验真结果，也可以新增 SQLite 配置。</p>
+              <p className="hint">在左侧或配置清单里选择一个实例查看地址、流程和验真结果，也可以点击「新增」。</p>
             </section>
           ) : (
             <>
@@ -474,17 +482,17 @@ function App() {
                         <button type="button" onClick={() => void deleteByName(selected.name)}>删除</button>
                       </>
                     ) : (
-                      <span className="hint">YAML demo 只读</span>
+                      <span className="hint">默认配置只读</span>
                     )}
                   </div>
                 </div>
                 <p className="hint">
                   分类：<span className="category-badge">{selected.category || '—'}</span>
-                  来源：<span className={`source-badge ${selected.source}`}>{selected.source}</span>
-                  {selected.source === 'sqlite' ? ' 页面可编辑' : ' 默认 demo，只读'}
+                  来源：<span className={`source-badge ${selected.source}`}>{sourceLabel(selected.source)}</span>
+                  {' · '}{sourceDescription(selected.source)}
                 </p>
                 <dl>
-                  <dt>插件类型</dt><dd>{selected.kind}</dd>
+                  <dt>处理方式</dt><dd>{selected.kind}</dd>
                   <dt>状态</dt><dd>{selected.enabled ? '启用' : '停用'}</dd>
                   <dt>验真基址</dt><dd>{selected.base_url || '—'}</dd>
                   <dt>验真路径</dt><dd>{selected.introspect_path || '—'}</dd>

@@ -37,8 +37,8 @@
 | `backend/internal/portal/` | 插件注册表、YAML/SQLite 配置合并、SQLite CRUD、验真归一 |
 | `backend/internal/httpapi/` | `/healthz`、`/v1/portals`、`/v1/introspect` 与配置 CRUD |
 | `backend/internal/web/static/` | 前端构建产物落点（`go:embed`），只保留 `.gitkeep` 进版本库 |
-| `backend/config/portals.d/` | YAML demo 配置（默认底座，页面只读） |
-| `backend/data/whotoken.db` | SQLite 可编辑配置库（gitignore，运行时自动创建） |
+| `backend/config/portals.d/` | 默认配置目录（YAML demo，页面只读） |
+| `backend/data/whotoken.db` | 自定义配置库（gitignore，运行时自动创建） |
 | `frontend/` | pnpm + React + Vite 调试台源码 |
 | `scripts/start.sh` | 部署包启动脚本 |
 | `docs/contract.md` | HTTP 契约真源 |
@@ -58,22 +58,24 @@ make air
 make dev
 ```
 
-打开 `http://127.0.0.1:15180/whotoken/`。页面自动载入门户配置，不需要填服务 token。左侧一个平台一个菜单，并标记来源：
+打开 `http://127.0.0.1:15180/whotoken/`。页面自动载入门户配置，不需要填服务 token。左侧按分类列出平台实例，并标记来源：
 
-- `yaml`：默认 demo，只读；
-- `sqlite`：页面可增删改查。
+- 「默认」：随仓库自带的配置，只读；
+- 「自定义」：通过页面「新增」创建，可编辑、删除。
 
-右侧显示服务地址、请求预览、处理流程、令牌输入和验真结果。点击「新增 SQLite 配置」即可创建配置；SQLite 配置可编辑、删除，YAML demo 不受影响。
+右侧显示服务地址、请求预览、处理流程、令牌输入和验真结果。点击「新增」即可创建配置；自定义配置可编辑、删除，默认配置不受影响。
 
 未安装 `air` 时 `make air` 自动回退 `go run`。
 
-## 配置来源
+## 配置来源（实现说明）
 
-### YAML demo
+页面统一用「默认」/「自定义」区分配置；使用者不需要关心底层是 YAML 还是 SQLite。以下为实现说明。
+
+### 默认配置（YAML demo）
 
 `backend/config/portals.d/*.yaml` 是默认底座，保证仓库检出后单独能跑起来。页面只读，不覆盖 YAML 文件。
 
-### SQLite 可编辑配置
+### 自定义配置（SQLite）
 
 默认路径：
 
@@ -81,7 +83,7 @@ make dev
 backend/data/whotoken.db
 ```
 
-可用 `WHOTOKEN_DB` 覆盖。数据库表在首次启动时自动创建。页面里的新增、编辑、删除、启停只作用于 SQLite。
+可用 `WHOTOKEN_DB` 覆盖。数据库表在首次启动时自动创建。页面里的新增、编辑、删除、启停只作用于自定义配置。
 
 ### 实例命名与分类
 
@@ -92,19 +94,20 @@ backend/data/whotoken.db
 
 ### 合并规则
 
-- YAML 先加载，SQLite 后加载；
-- 同名 YAML 配置由后加载文件覆盖前加载文件（`*.local.yaml` 通常覆盖 `example.yaml`）；
+- 默认配置先加载（YAML），自定义配置后加载（SQLite）；
+- 同名默认配置由后加载文件覆盖前加载文件（`*.local.yaml` 通常覆盖 `example.yaml`）；
 - `name` 是运行时路由键；
-- 同名 SQLite 配置最终覆盖 YAML，并标记 `source=sqlite`；
-- `GET /v1/portals` 和配置清单都显示 `name`、`display_name`、`category`、`kind`、`source`。
+- 同名自定义配置最终覆盖默认配置，并标记 `source=sqlite`；
+- `GET /v1/portals` 返回技术取值 `yaml`/`sqlite`，页面则显示「默认」/「自定义」；
+- 两者都显示 `name`、`display_name`、`category`、`kind`、`source`。
 
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `WHOTOKEN_LISTEN` | `127.0.0.1:19080` | 服务监听地址，默认只监听回环 |
-| `WHOTOKEN_CONFIG` | `$(CURDIR)/backend/config/portals.d` | YAML demo 配置目录 |
-| `WHOTOKEN_DB` | `$(CURDIR)/backend/data/whotoken.db` | SQLite 配置库路径 |
+| `WHOTOKEN_CONFIG` | `$(CURDIR)/backend/config/portals.d` | 默认配置目录（YAML） |
+| `WHOTOKEN_DB` | `$(CURDIR)/backend/data/whotoken.db` | 自定义配置库路径（SQLite） |
 | `WHOTOKEN_WEB_DIR` | 空 | 部署包静态页目录；为空时回退内嵌资源 |
 
 `WHOTOKEN_TOKEN` 已不再使用。
