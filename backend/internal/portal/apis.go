@@ -228,9 +228,12 @@ func CreateAPI(portalName string, input APIInput) (PortalAPI, error) {
 	return a, nil
 }
 
-// UpdateAPI 修改一条接口。apiName 是路径参数，不允许通过请求体改名。
+// UpdateAPI 修改一条接口，允许通过请求体 name 改名。
 func UpdateAPI(portalName, apiName string, input APIInput) (PortalAPI, error) {
-	a, err := apiFromInput(portalName, input, apiName)
+	if strings.TrimSpace(input.Name) == "" {
+		input.Name = apiName // 兼容不提交 name 的旧客户端：保持原标识
+	}
+	a, err := apiFromInput(portalName, input, "")
 	if err != nil {
 		return PortalAPI{}, err
 	}
@@ -240,11 +243,21 @@ func UpdateAPI(portalName, apiName string, input APIInput) (PortalAPI, error) {
 	}
 	defer db.Close()
 
+	if a.Name != apiName {
+		var count int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM portal_apis WHERE portal_name = ? AND name = ?`, portalName, a.Name).Scan(&count); err != nil {
+			return PortalAPI{}, fmt.Errorf("检查接口标识失败: %w", err)
+		}
+		if count > 0 {
+			return PortalAPI{}, fmt.Errorf("接口标识 %q 已存在", a.Name)
+		}
+	}
+
 	result, err := db.Exec(`UPDATE portal_apis SET
-		display_name = ?, purpose = ?, method = ?, path = ?, headers_json = ?, body_template = ?,
+		name = ?, display_name = ?, purpose = ?, method = ?, path = ?, headers_json = ?, body_template = ?,
 		description = ?, enabled = ?, sort_order = ?, updated_at = ?
 		WHERE portal_name = ? AND name = ?`,
-		a.DisplayName, a.Purpose, a.Method, a.Path, a.HeadersJSON, a.BodyTemplate,
+		a.Name, a.DisplayName, a.Purpose, a.Method, a.Path, a.HeadersJSON, a.BodyTemplate,
 		a.Description, boolToInt(a.Enabled), a.SortOrder, a.UpdatedAt, portalName, apiName)
 	if err != nil {
 		return PortalAPI{}, fmt.Errorf("更新接口失败: %w", err)
@@ -256,7 +269,7 @@ func UpdateAPI(portalName, apiName string, input APIInput) (PortalAPI, error) {
 	if affected == 0 {
 		return PortalAPI{}, ErrAPINotFound
 	}
-	existing, err := GetAPI(portalName, apiName)
+	existing, err := GetAPI(portalName, a.Name)
 	if err != nil {
 		return PortalAPI{}, err
 	}

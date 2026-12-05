@@ -3,6 +3,7 @@ package main
 
 import (
 	"log"
+	"net"
 	"net/http"
 	"os"
 
@@ -18,7 +19,12 @@ func env(key, fallback string) string {
 }
 
 func main() {
-	listen := env("WHOTOKEN_LISTEN", "127.0.0.1:19080")
+	// 启动入口（Makefile / start.sh）按所选环境注入 WHOTOKEN_LISTEN；
+	// 单独运行二进制时可用 WHOTOKEN_HOST / WHOTOKEN_PORT 指定，最后才是无配置兜底。
+	listen := os.Getenv("WHOTOKEN_LISTEN")
+	if listen == "" {
+		listen = net.JoinHostPort(env("WHOTOKEN_HOST", "127.0.0.1"), env("WHOTOKEN_PORT", "9010"))
+	}
 	handler := httpapi.New(web.FS, os.Getenv("WHOTOKEN_WEB_DIR"))
 	log.Printf("whotokend 监听 %s（工具模式：未启用自身鉴权）", listen)
 	log.Fatal(http.ListenAndServe(listen, handler))

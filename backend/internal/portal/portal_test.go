@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -376,5 +377,95 @@ func TestInvokeAPIMasksToken(t *testing.T) {
 	}
 	if _, err := InvokeAPI(context.Background(), p, PortalAPI{Method: http.MethodGet, Path: "http://evil.example/{token}"}, "aaa.bbb.ccc"); err == nil {
 		t.Fatal("绝对地址接口应被拒绝")
+	}
+}
+
+// 魔改门户会改名/改路径：实例改名必须连同接口登记与起始接口标记一起迁移。
+func TestRenamePortalAndAPI(t *testing.T) {
+	t.Setenv(envConfigKey, t.TempDir())
+	setTestDB(t)
+
+	base := PortalInput{
+		DisplayName: "本地 Jeecg", Category: "jeecgboot", Enabled: true, Kind: KindJeecg,
+		BaseURL:        "http://127.0.0.1:8080/jeecg-boot",
+		IntrospectPath: "/sys/thirdLogin/getLoginUser/{token}/{thirdType}/{tenantId}",
+		TimeoutMS:      5000,
+	}
+	first := base
+	first.Name = "jeecg-3.8.3-sb2"
+	if _, err := CreatePortal(first); err != nil {
+		t.Fatalf("CreatePortal: %v", err)
+	}
+	second := base
+	second.Name = "jeecg-3.8.3-sb2-copy"
+	if _, err := CreatePortal(second); err != nil {
+		t.Fatalf("CreatePortal 第二个实例: %v", err)
+	}
+	if err := EnsureStarterAPI(Portal{Name: first.Name, Kind: KindJeecg, IntrospectPath: first.IntrospectPath, Enabled: true}); err != nil {
+		t.Fatalf("EnsureStarterAPI: %v", err)
+	}
+	if _, err := CreateAPI(first.Name, APIInput{Name: "identity", Method: http.MethodGet, Path: "/sys/user/info", Enabled: true}); err != nil {
+		t.Fatalf("CreateAPI: %v", err)
+	}
+
+	conflict := base
+	conflict.Name = second.Name
+	if _, err := UpdatePortal(first.Name, conflict); err == nil {
+		t.Fatal("改名到已有实例名应被拒绝")
+	}
+
+	renamed := base
+	renamed.Name = "jeecg-3.8.3-sb2-magic"
+	if _, err := UpdatePortal(first.Name, renamed); err != nil {
+		t.Fatalf("UpdatePortal 改名: %v", err)
+	}
+	all, err := LoadAll()
+	if err != nil {
+		t.Fatalf("LoadAll: %v", err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("改名后应仍是 2 个实例: %+v", all)
+	}
+	names := map[string]bool{}
+	for _, p := range all {
+		names[p.Name] = true
+	}
+	if names[first.Name] || !names[renamed.Name] || !names[second.Name] {
+		t.Fatalf("实例名未正确迁移: %+v", names)
+	}
+	apis, err := ListAPIs(renamed.Name)
+	if err != nil || len(apis) != 2 {
+		t.Fatalf("改名后接口应随实例迁移: %+v %v", apis, err)
+	}
+	old, err := ListAPIs(first.Name)
+	if err != nil || len(old) != 0 {
+		t.Fatalf("旧实例名下不应残留接口: %+v %v", old, err)
+	}
+	db, err := openDB()
+	if err != nil {
+		t.Fatalf("openDB: %v", err)
+	}
+	var marker string
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = ?`, "starter_api:"+renamed.Name).Scan(&marker); err != nil {
+		t.Fatalf("起始接口标记未迁移: %v", err)
+	}
+	_ = db.Close()
+
+	if _, err := UpdateAPI(renamed.Name, "identity", APIInput{
+		Name: "profile", Method: http.MethodGet, Path: "/sys/user/profile", Enabled: true,
+	}); err != nil {
+		t.Fatalf("UpdateAPI 改名: %v", err)
+	}
+	if _, err := GetAPI(renamed.Name, "identity"); !errors.Is(err, ErrAPINotFound) {
+		t.Fatalf("旧接口标识应已不存在: %v", err)
+	}
+	profile, err := GetAPI(renamed.Name, "profile")
+	if err != nil || profile.Path != "/sys/user/profile" {
+		t.Fatalf("新接口标识未生效: %+v %v", profile, err)
+	}
+	if _, err := UpdateAPI(renamed.Name, "profile", APIInput{
+		Name: "introspect", Method: http.MethodGet, Path: "/x", Enabled: true,
+	}); err == nil {
+		t.Fatal("接口改名到已有标识应被拒绝")
 	}
 }

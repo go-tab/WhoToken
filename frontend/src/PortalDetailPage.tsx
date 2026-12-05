@@ -59,6 +59,32 @@ function sourceLabel(source: ConfigSource): string {
   return source === 'yaml' ? '默认' : '自定义';
 }
 
+// 选中接口以 URL 的 ?api=<接口标识> 为唯一真源：刷新、分享、前进/后退都锁定同一条接口。
+const API_QUERY_KEY = 'api';
+
+function readSelectedAPI(): string {
+  return new URLSearchParams(window.location.search).get(API_QUERY_KEY) || '';
+}
+
+// 只改地址栏，不派发 popstate；界面同步由调用方 applySelection 完成，
+// 浏览器原生前进/后退由 popstate 监听同步，避免两处互相触发。
+function writeSelectedAPI(name: string, replace: boolean): void {
+  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  const url = new URL(window.location.href);
+  if (name) {
+    url.searchParams.set(API_QUERY_KEY, name);
+  } else {
+    url.searchParams.delete(API_QUERY_KEY);
+  }
+  const next = `${url.pathname}${url.search}${url.hash}`;
+  if (next === current) return;
+  if (replace) {
+    window.history.replaceState(null, '', next);
+  } else {
+    window.history.pushState(null, '', next);
+  }
+}
+
 function emptyAPIDraft(path: string): APIDraft {
   return {
     name: '',
@@ -119,7 +145,7 @@ function previewOf(portal: PortalView | null, draft: APIDraft): string {
 export default function PortalDetailPage({ portalName, onBack }: Props) {
   const [portal, setPortal] = useState<PortalView | null>(null);
   const [apis, setApis] = useState<PortalAPI[]>([]);
-  const [selectedName, setSelectedName] = useState('');
+  const [selectedName, setSelectedName] = useState(readSelectedAPI);
   const [draft, setDraft] = useState<APIDraft | null>(null);
   const [draftOriginalName, setDraftOriginalName] = useState('');
   const [status, setStatus] = useState('尚未载入接口');
@@ -131,6 +157,17 @@ export default function PortalDetailPage({ portalName, onBack }: Props) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState<'introspect' | 'debug' | ''>('');
 
+  // 选中态只从 URL 派生；界面同步统一走这里，避免 state 与地址栏各写一份。
+  const applySelection = useCallback((name: string, list: PortalAPI[]) => {
+    const found = list.find((item) => item.name === name) || (name ? undefined : list[0]);
+    setSelectedName(found?.name || '');
+    setDraft(found ? draftFromAPI(found) : null);
+    setDraftOriginalName(found?.name || '');
+    setIdentity(null);
+    setDebugResult(null);
+    setError('');
+  }, []);
+
   const load = useCallback(async (preferredName?: string) => {
     setStatus('载入中…');
     setGlobalError('');
@@ -138,37 +175,42 @@ export default function PortalDetailPage({ portalName, onBack }: Props) {
       const data = await api<PortalAPIsData>(`/v1/portals/${encodeURIComponent(portalName)}/apis`);
       setPortal(data.portal);
       setApis(data.apis);
-      const wanted = preferredName ?? selectedName;
+      const wanted = preferredName ?? readSelectedAPI();
       const chosen = data.apis.find((item) => item.name === wanted) || data.apis[0];
-      setSelectedName(chosen?.name || '');
-      setDraft(chosen ? draftFromAPI(chosen) : null);
-      setDraftOriginalName(chosen?.name || '');
+      const chosenName = chosen?.name || '';
+      // URL 指向不存在的接口时回退到第一条并修正地址，保证分享出去的链接始终有效。
+      writeSelectedAPI(chosenName, true);
+      applySelection(chosenName, data.apis);
       setStatus(data.apis.length ? `已载入 ${data.apis.length} 个接口` : '还没有接口，点击「新增」创建');
     } catch (err) {
       setStatus('载入失败');
       setGlobalError(err instanceof Error ? err.message : String(err));
     }
-  }, [portalName, selectedName]);
+  }, [portalName, applySelection]);
 
   useEffect(() => {
-    void load(selectedName);
-  }, [portalName]);
+    void load();
+  }, [portalName, load]);
+
+  // 浏览器前进/后退（以及 App 路由切换派发的 popstate）都按地址栏还原选中接口。
+  useEffect(() => {
+    const onChange = () => applySelection(readSelectedAPI(), apis);
+    window.addEventListener('popstate', onChange);
+    return () => window.removeEventListener('popstate', onChange);
+  }, [apis, applySelection]);
 
   const selectAPI = (name: string) => {
-    const found = apis.find((item) => item.name === name);
-    if (!found) return;
-    setSelectedName(name);
-    setDraft(draftFromAPI(found));
-    setDraftOriginalName(name);
-    setIdentity(null);
-    setDebugResult(null);
-    setError('');
+    if (!apis.some((item) => item.name === name)) return;
+    writeSelectedAPI(name, false);
+    applySelection(name, apis);
   };
 
   const openCreate = () => {
+    // 新增态不选中已有接口，地址栏不带 ?api=；刷新会回到列表首条。
+    writeSelectedAPI('', false);
+    setSelectedName('');
     setDraft(emptyAPIDraft(portal?.introspect_path || '/'));
     setDraftOriginalName('');
-    setSelectedName('');
     setGlobalError('');
   };
 
@@ -176,9 +218,9 @@ export default function PortalDetailPage({ portalName, onBack }: Props) {
     const first = draftOriginalName
       ? apis.find((item) => item.name === draftOriginalName)
       : apis[0];
-    setSelectedName(first?.name || '');
-    setDraft(first ? draftFromAPI(first) : null);
-    setDraftOriginalName(first?.name || '');
+    const name = first?.name || '';
+    writeSelectedAPI(name, true);
+    applySelection(name, apis);
   };
 
   const updateDraft = (field: keyof APIDraft, value: string | boolean) => {
@@ -354,13 +396,12 @@ export default function PortalDetailPage({ portalName, onBack }: Props) {
               <section className="card">
                 <div className="card-heading">
                   <h2>{draftOriginalName ? `接口配置：${draftOriginalName}` : '新增接口'}</h2>
-                  <span className="hint">接口标识是同一实例内的唯一键</span>
+                  <span className="hint">接口标识是同一实例内的唯一键，可修改；改名后地址栏会同步更新</span>
                 </div>
                 <div className="form-grid">
                   <label>接口标识
                     <input
                       value={draft.name}
-                      disabled={Boolean(draftOriginalName)}
                       onChange={(event) => updateDraft('name', event.target.value)}
                       placeholder="introspect / identity / org"
                     />

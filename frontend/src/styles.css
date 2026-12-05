@@ -1,6 +1,6 @@
 :root { font-family: system-ui, -apple-system, "PingFang SC", sans-serif; color: #1f2329; background: #f6f7f9; }
 * { box-sizing: border-box; }
-body { margin: 0; padding: 24px; }
+body { margin: 0; padding: 0; }
 header h1 { margin: 0 0 4px; font-size: 22px; }
 header p { margin: 0 0 20px; opacity: .7; }
 
@@ -88,9 +88,46 @@ pre { background: #f6f7f9; border-radius: 6px; padding: 12px; overflow: auto; ma
 .flow-card summary { cursor: pointer; font-size: 14px; font-weight: 600; }
 .flow-card[open] summary { margin-bottom: 12px; }
 
+/* 全站左侧导航：项目级入口常驻，页面内不必各自做返回。 */
+.shell { display: flex; min-height: 100vh; }
+.global-nav {
+  position: sticky; top: 0; align-self: flex-start;
+  width: 220px; flex: 0 0 220px; height: 100vh; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 16px;
+  padding: 20px 12px; background: #fff; border-right: 1px solid #e5e6eb;
+}
+.nav-brand { padding: 0 8px; border: none; background: none; font-size: 15px; font-weight: 700; text-align: left; }
+.nav-sections { display: grid; gap: 18px; }
+.nav-section { display: grid; gap: 6px; }
+.nav-label { padding: 0 8px; font-size: 11px; opacity: .5; }
+.nav-list { display: grid; gap: 4px; }
+.nav-item {
+  width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px; text-align: left; font-size: 13px; color: inherit;
+  border: 1px solid transparent; border-radius: 8px; background: none;
+}
+.nav-item:hover { background: #f6f7f9; }
+.nav-item.active { background: #eef5ff; border-color: #1677ff; color: #0958d9; }
+.nav-item-main { display: grid; gap: 2px; min-width: 0; }
+.nav-item-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-item-sub { font-size: 11px; opacity: .6; word-break: break-all; font-family: ui-monospace, monospace; }
+.nav-empty { margin: 0; padding: 0 8px; font-size: 12px; opacity: .6; }
+.nav-foot { margin: auto 8px 0; font-size: 11px; opacity: .55; line-height: 1.6; }
+.shell-content { flex: 1; min-width: 0; padding: 24px; }
+
+@media (max-width: 900px) {
+  .shell { flex-direction: column; }
+  .global-nav {
+    position: static; align-self: stretch; width: 100%; height: auto; max-height: 45vh;
+    flex-basis: auto; border-right: none; border-bottom: 1px solid #e5e6eb; padding: 12px;
+  }
+  .nav-sections { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+  .nav-foot { display: none; }
+  .shell-content { padding: 16px; }
+}
+
 @media (max-width: 680px) {
   .detail-layout { grid-template-columns: 1fr; }
-  body { padding: 16px; }
   .layout { grid-template-columns: 1fr; }
   .sidebar { position: static; }
   .form-grid { grid-template-columns: 1fr; }

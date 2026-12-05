@@ -6,6 +6,7 @@ interface PortalsData { portals: PortalView[] }
 
 interface Props {
   onOpen: (name: string) => void;
+  onPortalsChanged?: () => void;
 }
 
 function sourceLabel(source: ConfigSource): string {
@@ -44,12 +45,14 @@ function draftFromPortal(portal: PortalView): PortalDraft {
   };
 }
 
-export default function PortalListPage({ onOpen }: Props) {
+export default function PortalListPage({ onOpen, onPortalsChanged }: Props) {
   const [portals, setPortals] = useState<PortalView[]>([]);
   const [status, setStatus] = useState('尚未载入配置');
   const [globalError, setGlobalError] = useState('');
   const [draft, setDraft] = useState<PortalDraft | null>(null);
   const [draftOriginalName, setDraftOriginalName] = useState('');
+  // 默认（YAML）实例只读：编辑时改用 POST 写一条自定义配置，同名即覆盖默认，改名即另存新实例。
+  const [draftSource, setDraftSource] = useState<ConfigSource | null>(null);
   const [saving, setSaving] = useState(false);
 
   const loadPortals = useCallback(async () => {
@@ -69,6 +72,12 @@ export default function PortalListPage({ onOpen }: Props) {
     void loadPortals();
   }, [loadPortals]);
 
+  const clearDraft = () => {
+    setDraft(null);
+    setDraftOriginalName('');
+    setDraftSource(null);
+  };
+
   const updateDraft = (field: keyof PortalDraft, value: string | boolean) => {
     setDraft((prev) => (prev ? { ...prev, [field]: value } : prev));
   };
@@ -79,14 +88,16 @@ export default function PortalListPage({ onOpen }: Props) {
     setGlobalError('');
     try {
       const body = { ...draft, timeout_ms: Number(draft.timeout_ms) || 5000 };
-      if (draftOriginalName) {
+      if (draftOriginalName && draftSource !== 'yaml') {
+        // 自定义实例走 PUT；请求体 name 不同即改名，后端会一并迁移该实例的接口。
         await api<PortalView>(`/v1/portals/${encodeURIComponent(draftOriginalName)}`, { method: 'PUT', body });
       } else {
+        // 新增，或基于默认实例另存：同名覆盖默认配置，改名则生成新实例，默认 YAML 文件不动。
         await api<PortalView>('/v1/portals', { method: 'POST', body });
       }
-      setDraft(null);
-      setDraftOriginalName('');
+      clearDraft();
       await loadPortals();
+      onPortalsChanged?.();
     } catch (err) {
       setGlobalError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -95,11 +106,12 @@ export default function PortalListPage({ onOpen }: Props) {
   };
 
   const deleteByName = async (name: string) => {
-    if (!window.confirm(`删除配置「${name}」？默认配置不受影响。`)) return;
+    if (!window.confirm(`删除自定义配置「${name}」？若为同名覆盖，删除后默认配置会重新生效。`)) return;
     setGlobalError('');
     try {
       await api(`/v1/portals/${encodeURIComponent(name)}`, { method: 'DELETE' });
       await loadPortals();
+      onPortalsChanged?.();
     } catch (err) {
       setGlobalError(err instanceof Error ? err.message : String(err));
     }
@@ -123,7 +135,7 @@ export default function PortalListPage({ onOpen }: Props) {
             <button
               type="button"
               className="primary"
-              onClick={() => { setDraft(emptyDraft()); setDraftOriginalName(''); }}
+              onClick={() => { setDraft(emptyDraft()); setDraftOriginalName(''); setDraftSource(null); }}
             >
               新增
             </button>
@@ -165,16 +177,18 @@ export default function PortalListPage({ onOpen }: Props) {
                     <td>
                       <div className="row-actions">
                         <button type="button" onClick={() => onOpen(portal.name)}>进入详情</button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraft(draftFromPortal(portal));
+                            setDraftOriginalName(portal.name);
+                            setDraftSource(portal.source);
+                          }}
+                        >
+                          编辑
+                        </button>
                         {portal.source === 'sqlite' && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => { setDraft(draftFromPortal(portal)); setDraftOriginalName(portal.name); }}
-                            >
-                              编辑
-                            </button>
-                            <button type="button" onClick={() => void deleteByName(portal.name)}>删除</button>
-                          </>
+                          <button type="button" onClick={() => void deleteByName(portal.name)}>删除</button>
                         )}
                       </div>
                     </td>
@@ -191,12 +205,11 @@ export default function PortalListPage({ onOpen }: Props) {
       {draft && (
         <section className="card">
           <h2>{draftOriginalName ? `编辑配置：${draftOriginalName}` : '新增配置'}</h2>
-          <p className="hint">实例名建议写成「平台族 + 版本 + 特殊配置」，例如 jeecg-3.8.3-dataportal；分类标签用于页面分组。</p>
+          <p className="hint">实例名建议写成「平台族 + 版本 + 特殊配置」，例如 jeecg-3.8.3-dataportal；可直接改名，自定义实例的接口登记会一并迁移。编辑默认实例时不改名即同名覆盖，改名即另存为新实例。</p>
           <div className="form-grid">
             <label>实例名
               <input
                 value={draft.name}
-                disabled={Boolean(draftOriginalName)}
                 onChange={(event) => updateDraft('name', event.target.value)}
                 placeholder="jeecg-3.8.3-dataportal"
               />
@@ -241,7 +254,7 @@ export default function PortalListPage({ onOpen }: Props) {
             <button type="button" className="primary" disabled={saving} onClick={() => void saveDraft()}>
               {saving ? '保存中…' : '保存配置'}
             </button>
-            <button type="button" onClick={() => { setDraft(null); setDraftOriginalName(''); }}>取消</button>
+            <button type="button" onClick={clearDraft}>取消</button>
           </div>
         </section>
       )}

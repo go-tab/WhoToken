@@ -197,13 +197,17 @@ func CreatePortal(input PortalInput) (Portal, error) {
 	return p, nil
 }
 
-// UpdatePortal 修改一条 SQLite 配置。name 是路径参数，不允许通过请求体改名。
+// UpdatePortal 修改一条 SQLite 配置，允许通过请求体 name 改名。
+// 改名在同一事务里迁移该实例下的接口登记与起始接口标记，避免接口丢失或被重复初始化。
 func UpdatePortal(name string, input PortalInput) (Portal, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Portal{}, fmt.Errorf("name 不能为空")
 	}
-	p, err := portalFromInput(input, name)
+	if strings.TrimSpace(input.Name) == "" {
+		input.Name = name // 兼容不提交 name 的旧客户端：保持原名
+	}
+	p, err := portalFromInput(input, "")
 	if err != nil {
 		return Portal{}, err
 	}
@@ -213,11 +217,23 @@ func UpdatePortal(name string, input PortalInput) (Portal, error) {
 	}
 	defer db.Close()
 
-	result, err := db.Exec(`UPDATE portals SET
-		display_name = ?, category = ?, kind = ?, base_url = ?, introspect_path = ?, third_type = ?, tenant_id = ?,
-		timeout_ms = ?, enabled = ?, extra_json = ?, updated_at = ?
+	if p.Name != name {
+		if err := checkPortalNameAvailable(db, p.Name); err != nil {
+			return Portal{}, err
+		}
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return Portal{}, fmt.Errorf("开启更新事务失败: %w", err)
+	}
+	defer tx.Rollback()
+
+	result, err := tx.Exec(`UPDATE portals SET
+		name = ?, display_name = ?, category = ?, kind = ?, base_url = ?, introspect_path = ?,
+		third_type = ?, tenant_id = ?, timeout_ms = ?, enabled = ?, extra_json = ?, updated_at = ?
 		WHERE name = ?`,
-		p.DisplayName, p.Category, p.Kind, p.BaseURL, p.IntrospectPath, p.ThirdType, p.TenantID,
+		p.Name, p.DisplayName, p.Category, p.Kind, p.BaseURL, p.IntrospectPath, p.ThirdType, p.TenantID,
 		p.TimeoutMS, boolToInt(p.Enabled), p.ExtraJSON, nowString(), name)
 	if err != nil {
 		return Portal{}, fmt.Errorf("更新配置失败: %w", err)
@@ -229,7 +245,53 @@ func UpdatePortal(name string, input PortalInput) (Portal, error) {
 	if affected == 0 {
 		return Portal{}, fmt.Errorf("%w: %q", ErrNotFound, name)
 	}
+
+	if p.Name != name {
+		// 接口按 portal_name 关联，改名后必须一起迁移；否则详情页会丢接口。
+		if _, err := tx.Exec(`UPDATE portal_apis SET portal_name = ? WHERE portal_name = ?`, p.Name, name); err != nil {
+			return Portal{}, fmt.Errorf("迁移实例接口失败: %w", err)
+		}
+		newKey := "starter_api:" + p.Name
+		oldKey := "starter_api:" + name
+		if _, err := tx.Exec(`DELETE FROM meta WHERE key = ?`, newKey); err != nil {
+			return Portal{}, fmt.Errorf("清理起始接口标记失败: %w", err)
+		}
+		if _, err := tx.Exec(`UPDATE meta SET key = ? WHERE key = ?`, newKey, oldKey); err != nil {
+			return Portal{}, fmt.Errorf("迁移起始接口标记失败: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Portal{}, fmt.Errorf("提交更新失败: %w", err)
+	}
 	return p, nil
+}
+
+// checkPortalNameAvailable 检查改名目标是否会与默认配置、已有 SQLite 配置或遗留接口撞名。
+func checkPortalNameAvailable(db *sql.DB, candidate string) error {
+	yamlPortals, err := loadYAML()
+	if err != nil {
+		return fmt.Errorf("读取默认配置失败: %w", err)
+	}
+	for _, p := range yamlPortals {
+		if p.Name == candidate {
+			return fmt.Errorf("实例名 %q 已被默认配置占用", candidate)
+		}
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM portals WHERE name = ?`, candidate).Scan(&count); err != nil {
+		return fmt.Errorf("检查实例名失败: %w", err)
+	}
+	if count > 0 {
+		return fmt.Errorf("实例名 %q 已存在", candidate)
+	}
+	var apiCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM portal_apis WHERE portal_name = ?`, candidate).Scan(&apiCount); err != nil {
+		return fmt.Errorf("检查实例接口失败: %w", err)
+	}
+	if apiCount > 0 {
+		return fmt.Errorf("实例名 %q 已有遗留接口登记，请先清理", candidate)
+	}
+	return nil
 }
 
 // DeletePortal 删除一条 SQLite 配置。YAML demo 不受影响。

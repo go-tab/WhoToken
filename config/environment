@@ -1,0 +1,4 @@
+# 选择当前环境：只改这一行的值，再重启 make air / make dev / start.sh 即可。
+# 可选值 = config/environments/ 下的文件名（不含 .env），例如 local、dev、test。
+# 该文件与环境文件都是纯 KEY=VALUE 格式，Makefile、start.sh、vite.config.ts 读取同一份。
+WHOTOKEN_ENV=local
