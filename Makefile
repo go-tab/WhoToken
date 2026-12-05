@@ -12,11 +12,11 @@ PACKAGE_DIR := $(DIST_DIR)/package/whotoken
 PACKAGE_NAME := whotoken-$(VERSION)-$(PLATFORM)
 PACKAGE_ARCHIVE := $(OUTPUT_DIR)/$(PACKAGE_NAME).tar.gz
 
-# 本地开发默认值；生产部署请显式覆盖 WHOTOKEN_TOKEN。
-WHOTOKEN_TOKEN ?= dev-token
+# 本地开发默认值。WhoToken 当前是内部工具，不启用自身鉴权。
 WHOTOKEN_LISTEN ?= 127.0.0.1:19080
 WHOTOKEN_CONFIG ?= $(CURDIR)/backend/config/portals.d
-export WHOTOKEN_TOKEN WHOTOKEN_LISTEN WHOTOKEN_CONFIG
+WHOTOKEN_DB ?= $(CURDIR)/backend/data/whotoken.db
+export WHOTOKEN_LISTEN WHOTOKEN_CONFIG WHOTOKEN_DB
 
 .PHONY: all air dev build build-web package run test check tidy clean
 
@@ -44,11 +44,11 @@ build-web:
 	mkdir -p $(WEB_STATIC)
 	cp -R $(FRONTEND_DIR)/dist/. $(WEB_STATIC)/
 
-# 自包含部署包：二进制、前端静态页、配置样例与启动脚本，解压即用，无需 nginx。
+# 自包含部署包：二进制、前端静态页、配置样例、数据目录与启动脚本，解压即用。
 package: build
 	@echo "[package] $(PACKAGE_ARCHIVE)"
 	rm -rf $(PACKAGE_DIR)
-	mkdir -p $(PACKAGE_DIR)/bin $(PACKAGE_DIR)/web $(PACKAGE_DIR)/config/portals.d $(OUTPUT_DIR)
+	mkdir -p $(PACKAGE_DIR)/bin $(PACKAGE_DIR)/web $(PACKAGE_DIR)/config/portals.d $(PACKAGE_DIR)/data $(OUTPUT_DIR)
 	cp $(APP) $(PACKAGE_DIR)/bin/$(APP)
 	cp -R $(FRONTEND_DIR)/dist/. $(PACKAGE_DIR)/web/
 	cp $(BACKEND_DIR)/config/portals.d/example.yaml $(PACKAGE_DIR)/config/portals.d/

@@ -12,9 +12,12 @@ header p { margin: 0 0 20px; opacity: .7; }
 .card { background: #fff; border: 1px solid #e5e6eb; border-radius: 10px; padding: 16px; }
 .card.wide { grid-column: 1 / -1; }
 .card.empty { min-height: 240px; display: grid; align-content: center; text-align: center; }
+.card-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.card-actions, .toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
 h2 { margin: 0 0 12px; font-size: 15px; }
 label { display: block; margin-bottom: 12px; font-size: 13px; }
-input, select, textarea { width: 100%; margin-top: 6px; padding: 8px 10px; border: 1px solid #dcdfe6; border-radius: 6px; font: inherit; }
+input, textarea { width: 100%; margin-top: 6px; padding: 8px 10px; border: 1px solid #dcdfe6; border-radius: 6px; font: inherit; }
+input[type="checkbox"] { width: auto; margin-right: 6px; }
 textarea { resize: vertical; font-family: ui-monospace, monospace; font-size: 12px; }
 button { padding: 8px 14px; border: 1px solid #dcdfe6; border-radius: 6px; background: #fff; cursor: pointer; font: inherit; }
 button.primary { background: #1677ff; border-color: #1677ff; color: #fff; }
@@ -34,8 +37,18 @@ pre { background: #f6f7f9; border-radius: 6px; padding: 12px; overflow: auto; ma
 .portal-list { display: grid; gap: 8px; }
 .portal-item { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; }
 .portal-item.active { background: #eef5ff; border-color: #1677ff; color: #0958d9; }
-.portal-name { font-weight: 600; font-size: 13px; }
+.portal-name { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; }
+.portal-meta { display: inline-flex; align-items: center; gap: 4px; }
 .portal-kind { font-size: 11px; padding: 2px 6px; border-radius: 8px; background: #f2f3f5; opacity: .8; }
+.source-badge { display: inline-block; font-size: 11px; padding: 2px 6px; border-radius: 8px; }
+.source-badge.yaml { background: #f2f3f5; color: #4e5969; }
+.source-badge.sqlite { background: #e8ffea; color: #1a7f37; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: #c9cdd4; }
+.dot.on { background: #00b42a; }
+
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 12px; }
+.form-grid .wide-field { grid-column: 1 / -1; }
+.checkbox-field { display: flex; align-items: center; }
 
 .request-preview { margin: 0; white-space: pre-wrap; word-break: break-all; color: #0958d9; }
 .flow-list { margin: 0; padding-left: 20px; display: grid; gap: 12px; }
@@ -46,4 +59,5 @@ pre { background: #f6f7f9; border-radius: 6px; padding: 12px; overflow: auto; ma
   body { padding: 16px; }
   .layout { grid-template-columns: 1fr; }
   .sidebar { position: static; }
+  .form-grid { grid-template-columns: 1fr; }
 }

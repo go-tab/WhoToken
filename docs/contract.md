@@ -1,13 +1,15 @@
 # WhoToken HTTP 契约
 
-本文件是宿主与本服务之间的**唯一契约真源**。变更先在此定稿并发版，宿主再升级 client。
+本文件是宿主与本服务之间的**契约真源**。契约变更先在此定稿并发版，宿主再升级 client。
+
+当前工作区代码已进入**内部工具模式**，与已发布的 `v0.1.1` 不同：不再有自身 Bearer 鉴权。
 
 约定：
 
 - 默认监听 `127.0.0.1:19080`，不对公网开放；
-- 除 `/healthz` 外所有请求需带 `Authorization: Bearer <WHOTOKEN_TOKEN>`；令牌不匹配 fail-closed；
-- 所有响应为 JSON，成功包一层 `{"code":0,"message":"ok","data":...}`（与宿主统一信封一致）；
-- 令牌明文不得写入日志；日志只记令牌 SHA-256 前 8 字节指纹。
+- 当前阶段所有 HTTP API 不需要自身鉴权；
+- 所有响应为 JSON，成功包一层 `{"code":0,"message":"ok","data":...}`；
+- 门户令牌明文不得写入日志；日志只记令牌 SHA-256 前 8 字节指纹；
 - `/whotoken/` 由本服务直接提供静态调试台；`/` 302 到 `/whotoken/`；部署包通过 `WHOTOKEN_WEB_DIR` 指向包内 `web/`，无需 nginx。
 
 ## GET /healthz
@@ -16,7 +18,7 @@
 
 ## GET /v1/portals
 
-返回已启用门户的接线摘要，供调试台展示。**不含任何凭据**。
+返回 YAML demo 与 SQLite 配置合并后的平台清单，供调试台展示。**不含任何凭据**。
 
 ```json
 {
@@ -26,16 +28,61 @@
     "portals": [
       {
         "name": "jeecgboot",
+        "display_name": "JeecgBoot 演示",
         "kind": "jeecg",
+        "source": "yaml",
+        "enabled": true,
         "base_url": "http://127.0.0.1:8080/jeecg-boot",
         "introspect_path": "/sys/thirdLogin/getLoginUser/{token}/{thirdType}/{tenantId}",
         "third_type": "dataportal",
-        "tenant_id": "0"
+        "tenant_id": "0",
+        "timeout_ms": 5000,
+        "extra_json": "{}"
       }
     ]
   }
 }
 ```
+
+`source` 取值：
+
+| 值 | 含义 |
+| --- | --- |
+| `yaml` | 默认 demo 配置，只读 |
+| `sqlite` | 页面可编辑配置 |
+
+同名配置由 SQLite 覆盖 YAML，并返回 `source=sqlite`。
+
+## POST /v1/portals
+
+新增一条 SQLite 配置。请求体：
+
+```json
+{
+  "name": "jeecgboot",
+  "display_name": "本地 JeecgBoot",
+  "enabled": true,
+  "kind": "jeecg",
+  "base_url": "http://127.0.0.1:8080/jeecg-boot",
+  "introspect_path": "/sys/thirdLogin/getLoginUser/{token}/{thirdType}/{tenantId}",
+  "third_type": "dataportal",
+  "tenant_id": "0",
+  "timeout_ms": 5000,
+  "extra_json": "{}"
+}
+```
+
+响应 `data` 为新增后的平台对象，`source=sqlite`。
+
+## PUT /v1/portals/{name}
+
+修改一条 SQLite 配置。路径中的 `name` 是配置键，不允许通过请求体改名；请求体字段同 `POST /v1/portals`。
+
+删除 YAML demo 配置不属于本接口能力。
+
+## DELETE /v1/portals/{name}
+
+删除一条 SQLite 配置。YAML demo 不受影响；同名 SQLite 配置被删除后，YAML 配置重新生效。
 
 ## POST /v1/introspect
 
@@ -45,7 +92,7 @@
 { "portal": "jeecgboot", "token": "<门户 JWT>" }
 ```
 
-字段 `portal` 为配置里的门户名，`token` 为门户带出的令牌明文。兼容别名 `jeecgtoken`：当 `token` 为空时取 `jeecgtoken`。
+字段 `portal` 为配置里的平台名，`token` 为门户带出的令牌明文。兼容别名 `jeecgtoken`：当 `token` 为空时取 `jeecgtoken`。
 
 响应 `data` 为归一身份：
 
@@ -73,22 +120,34 @@
 | HTTP | code | 含义 |
 | --- | --- | --- |
 | 400 | `PORTAL_BIND_ERROR` | 请求体无法解析 |
-| 401 | `UNAUTHORIZED` | Bearer token 不匹配 |
+| 400 | `PORTAL_SAVE_ERROR` | 配置校验或保存失败 |
 | 404 | `PORTAL_UNKNOWN` | 未配置该门户 |
-| 429 | `PORTAL_RATE_LIMITED` | 触发 IP 限流/失败锁定 |
+| 404 | `PORTAL_SAVE_ERROR` | 更新的 SQLite 配置不存在 |
+| 429 | `PORTAL_RATE_LIMITED` | 触发 IP 限流 |
+| 500 | `PORTAL_CONFIG_ERROR` | 配置加载失败 |
 | 502 | `PORTAL_UPSTREAM_ERROR` | 门户不可达或响应格式异常 |
 
-## 配置格式
+## 配置来源
 
-`WHOTOKEN_CONFIG` 指向目录（扫描 `*.yaml`/`*.yml`）或单文件，本地开发默认 `backend/config/portals.d`；字段：
+### YAML demo
+
+`WHOTOKEN_CONFIG` 指向目录（扫描 `*.yaml`/`*.yml`）或单文件，本地开发默认 `backend/config/portals.d`。YAML 是默认底座，页面只读。
+
+### SQLite 可编辑配置
+
+`WHOTOKEN_DB` 指向 SQLite 数据库文件，默认 `backend/data/whotoken.db`。表在首次启动时自动创建。
+
+配置字段：
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
 | `name` | 是 | 路由标识，请求体 `portal` 取该值 |
-| `enabled` | 是 | false 不纳入清单 |
+| `display_name` | 否 | 页面显示名 |
+| `enabled` | 是 | false 不参与验真 |
 | `kind` | 否 | 插件类型，缺省 `jeecg`；合法性由注册表动态校验 |
 | `base_url` | 是 | 门户后端地址，含 scheme/host/port/上下文路径 |
 | `introspect_path` | 视插件 | 验真路径模板，支持 `{token}`/`{thirdType}`/`{tenantId}` |
 | `third_type` | 否 | jeecg 缺省 `dataportal` |
 | `tenant_id` | 否 | 缺省 `0` |
 | `timeout_ms` | 否 | 缺省 5000 |
+| `extra_json` | 否 | 扩展字段 JSON 对象，缺省 `{}` |

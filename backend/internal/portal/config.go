@@ -1,7 +1,7 @@
 // Package portal 提供配置驱动的外部门户令牌验真（introspection）。
 //
 // 本包只回答「这个令牌是谁」，不签发任何宿主会话、不做账号映射：
-// 目标地址、路径模板、参数全部来自 config/portals.d/*.yaml（drop-in）。
+// 目标地址、路径模板、参数来自 YAML demo 配置或 SQLite 可编辑配置。
 package portal
 
 import (
@@ -18,11 +18,16 @@ import (
 const (
 	configDirName = "portals.d"
 	envConfigKey  = "WHOTOKEN_CONFIG"
+
+	SourceYAML   = "yaml"
+	SourceSQLite = "sqlite"
 )
 
-// Portal 一个已启用的外部门户接线。
+// Portal 一个外部门户接线。
+// Source 表示配置来源：yaml 为默认 demo，sqlite 为页面可编辑配置。
 type Portal struct {
 	Name           string `yaml:"name"`
+	DisplayName    string `yaml:"display_name"`
 	Enabled        bool   `yaml:"enabled"`
 	BaseURL        string `yaml:"base_url"`
 	IntrospectPath string `yaml:"introspect_path"`
@@ -30,15 +35,64 @@ type Portal struct {
 	TenantID       string `yaml:"tenant_id"`
 	TimeoutMS      int    `yaml:"timeout_ms"`
 	Kind           string `yaml:"kind"`
+	ExtraJSON      string `yaml:"extra_json"`
+	Source         string `yaml:"-"`
 }
 
 type Config struct {
 	Portals []Portal `yaml:"portals"`
 }
 
-// LoadEnabled 读取全部配置来源，返回启用且校验通过的门户清单（name → Portal）。
+// LoadAll 合并 YAML 与 SQLite 配置。同名时 SQLite 覆盖 YAML，并保留来源标记。
+func LoadAll() ([]Portal, error) {
+	yamlPortals, err := loadYAML()
+	if err != nil {
+		return nil, err
+	}
+	sqlitePortals, err := loadSQLite()
+	if err != nil {
+		return nil, err
+	}
+
+	merged := make([]Portal, 0, len(yamlPortals)+len(sqlitePortals))
+	index := make(map[string]int, len(yamlPortals)+len(sqlitePortals))
+	for _, p := range yamlPortals {
+		p.Source = SourceYAML
+		index[p.Name] = len(merged)
+		merged = append(merged, p)
+	}
+	for _, p := range sqlitePortals {
+		p.Source = SourceSQLite
+		if i, ok := index[p.Name]; ok {
+			merged[i] = p
+			continue
+		}
+		index[p.Name] = len(merged)
+		merged = append(merged, p)
+	}
+
+	sort.Slice(merged, func(i, j int) bool { return merged[i].Name < merged[j].Name })
+	return merged, nil
+}
+
+// LoadEnabled 返回启用且校验通过的门户（name → Portal）。
 func LoadEnabled() (map[string]Portal, error) {
+	all, err := LoadAll()
+	if err != nil {
+		return nil, err
+	}
 	out := make(map[string]Portal)
+	for _, p := range all {
+		if !p.Enabled {
+			continue
+		}
+		out[p.Name] = p
+	}
+	return out, nil
+}
+
+func loadYAML() ([]Portal, error) {
+	var out []Portal
 	for _, src := range findConfigSources() {
 		data, err := os.ReadFile(src.path)
 		if err != nil {
@@ -49,16 +103,20 @@ func LoadEnabled() (map[string]Portal, error) {
 			return nil, fmt.Errorf("%s: %w", src.tag, err)
 		}
 		for _, p := range cfg.Portals {
-			if !p.Enabled {
-				continue
+			p.Source = SourceYAML
+			p.Name = strings.TrimSpace(p.Name)
+			if p.TimeoutMS <= 0 {
+				p.TimeoutMS = 5000
 			}
-			if err := normalize(&p); err != nil {
-				return nil, fmt.Errorf("%s: portal %q: %w", src.tag, p.Name, err)
+			if strings.TrimSpace(p.ExtraJSON) == "" {
+				p.ExtraJSON = "{}"
 			}
-			if _, dup := out[p.Name]; dup {
-				return nil, fmt.Errorf("%s: 门户 name 重复: %q", src.tag, p.Name)
+			if p.Enabled {
+				if err := normalize(&p); err != nil {
+					return nil, fmt.Errorf("%s: portal %q: %w", src.tag, p.Name, err)
+				}
 			}
-			out[p.Name] = p
+			out = append(out, p)
 		}
 	}
 	return out, nil
@@ -74,6 +132,7 @@ func normalize(p *Portal) error {
 		return fmt.Errorf("base_url 非法: %q", p.BaseURL)
 	}
 	p.BaseURL = strings.TrimRight(u.String(), "/")
+	p.Kind = strings.TrimSpace(p.Kind)
 	if p.Kind == "" {
 		p.Kind = KindJeecg
 	}
@@ -86,6 +145,9 @@ func normalize(p *Portal) error {
 	}
 	if p.TimeoutMS <= 0 {
 		p.TimeoutMS = 5000
+	}
+	if strings.TrimSpace(p.ExtraJSON) == "" {
+		p.ExtraJSON = "{}"
 	}
 	return nil
 }

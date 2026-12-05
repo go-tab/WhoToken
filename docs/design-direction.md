@@ -1,7 +1,7 @@
-# WhoToken 设计方向（草案）
+# WhoToken 设计方向
 
-> 本文记录下一阶段的方向，不替代当前已发布的 [`contract.md`](contract.md)。  
-> 具体接口和字段在真正落地、发版前再同步更新契约与 README。
+> 本文记录工具化阶段的方向。WhoToken 侧阶段一已落地，当前契约以 [`contract.md`](contract.md) 为准。
+> go-table1 的页面变量注入另行推进；新版本尚未 push/tag。
 
 ## 1. 定位
 
@@ -131,7 +131,7 @@ WhoToken 能拿到什么字段，取决于：
 
 ## 6. 分阶段实施
 
-### 阶段一：先打通
+### 阶段一：先打通（WhoToken 侧已完成）
 
 - 去掉自身鉴权，`WHOTOKEN_TOKEN` 不再使用；
 - YAML demo 保留；
@@ -139,7 +139,7 @@ WhoToken 能拿到什么字段，取决于：
 - 页面能 CRUD SQLite 配置；
 - `/v1/portals` 增加 `source` 字段；
 - `/v1/introspect` 能按配置完成验真；
-- go-table1 能拿到结果并注入页面变量。
+- go-table1 侧页面变量注入待实现。
 
 ### 阶段二：逐步适配字段
 
@@ -160,20 +160,12 @@ WhoToken 能拿到什么字段，取决于：
 
 ## 7. 与现有契约的关系
 
-当前 `contract.md` 描述的是已发布的 `v0.1.1` 形态，仍然包含 Bearer 鉴权。
+已发布的 `v0.1.1` 仍包含 Bearer 鉴权；本工作区代码已经是工具化形态。
 
-本文描述的是下一阶段方向：
-
-- 去掉自身鉴权；
-- 增加 SQLite 配置源；
-- 增加 `source` 标记；
-- 页面承担配置管理。
-
-这些改动真正落地后，再统一更新：
+WhoToken 侧落地后已同步更新：
 
 - `docs/contract.md`
 - `README.md`
-- client 类型（如有字段变化）
-- 版本号
+- `client` 类型（新增来源与配置字段；`Token` 仅保留兼容）
 
-在那之前，本文只作为方向稿，不代表当前公开版本契约。
+新版本尚未 push/tag。go-table1 侧接入与页面变量注入是下一步工作。

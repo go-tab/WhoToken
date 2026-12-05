@@ -12,7 +12,8 @@ import (
 	"time"
 )
 
-// Client 验真服务客户端。Token 为本服务 Bearer token，不是门户令牌。
+// Client 验真服务客户端。
+// Token 为历史兼容字段：当前 WhoToken 是内部工具，不启用自身鉴权，该字段不再发送。
 type Client struct {
 	BaseURL    string
 	Token      string
@@ -34,11 +35,16 @@ type Identity struct {
 // PortalView 已启用门户的接线摘要，不含凭据。
 type PortalView struct {
 	Name           string `json:"name"`
+	DisplayName    string `json:"display_name"`
 	Kind           string `json:"kind"`
+	Source         string `json:"source"`
+	Enabled        bool   `json:"enabled"`
 	BaseURL        string `json:"base_url"`
 	IntrospectPath string `json:"introspect_path"`
 	ThirdType      string `json:"third_type"`
 	TenantID       string `json:"tenant_id"`
+	TimeoutMS      int    `json:"timeout_ms"`
+	ExtraJSON      string `json:"extra_json"`
 }
 
 type envelope struct {
@@ -61,9 +67,6 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (j
 		return nil, fmt.Errorf("构造请求失败: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("验真服务不可达: %w", err)

@@ -19,6 +19,13 @@ func writeConfig(t *testing.T, dir, name, content string) {
 	}
 }
 
+func setTestDB(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "whotoken.db")
+	t.Setenv(envDBKey, path)
+	return path
+}
+
 func TestLoadEnabledDropIn(t *testing.T) {
 	dir := t.TempDir()
 	writeConfig(t, dir, "a.yaml", `portals:
@@ -39,6 +46,7 @@ func TestLoadEnabledDropIn(t *testing.T) {
     kind: ruoyi
 `)
 	t.Setenv(envConfigKey, dir)
+	setTestDB(t)
 	got, err := LoadEnabled()
 	if err != nil {
 		t.Fatalf("LoadEnabled: %v", err)
@@ -49,6 +57,9 @@ func TestLoadEnabledDropIn(t *testing.T) {
 	p1 := got["p1"]
 	if p1.TimeoutMS != 5000 || p1.TenantID != "0" || p1.ThirdType != "dataportal" || p1.Kind != KindJeecg {
 		t.Fatalf("缺省值未生效: %+v", p1)
+	}
+	if p1.Source != SourceYAML {
+		t.Fatalf("YAML 来源标记错误: %q", p1.Source)
 	}
 	if got["p2"].BaseURL != "https://portal.example.com" || got["p2"].IntrospectPath != "/introspect/{token}" {
 		t.Fatalf("ruoyi 默认值/base_url 归一失败: %+v", got["p2"])
@@ -64,8 +75,100 @@ func TestLoadEnabledRejectsBadConfig(t *testing.T) {
     introspect_path: /no-placeholder
 `)
 	t.Setenv(envConfigKey, dir)
+	setTestDB(t)
 	if _, err := LoadEnabled(); err == nil {
 		t.Fatal("非法配置应报错")
+	}
+}
+
+func TestSQLiteOverridesYAMLWithSource(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, "base.yaml", `portals:
+  - name: jeecgboot
+    enabled: true
+    base_url: http://yaml.local
+    introspect_path: /yaml/{token}
+`)
+	t.Setenv(envConfigKey, dir)
+	setTestDB(t)
+
+	_, err := CreatePortal(PortalInput{
+		Name:           "jeecgboot",
+		Enabled:        true,
+		Kind:           KindJeecg,
+		BaseURL:        "http://sqlite.local",
+		IntrospectPath: "/sqlite/{token}",
+	})
+	if err != nil {
+		t.Fatalf("CreatePortal: %v", err)
+	}
+
+	all, err := LoadAll()
+	if err != nil {
+		t.Fatalf("LoadAll: %v", err)
+	}
+	if len(all) != 1 {
+		t.Fatalf("同名配置合并后应只有 1 条, 实得 %d", len(all))
+	}
+	if all[0].Source != SourceSQLite || all[0].BaseURL != "http://sqlite.local" {
+		t.Fatalf("SQLite 应覆盖 YAML 并标记来源: %+v", all[0])
+	}
+}
+
+func TestPortalCRUD(t *testing.T) {
+	t.Setenv(envConfigKey, t.TempDir())
+	setTestDB(t)
+
+	created, err := CreatePortal(PortalInput{
+		Name:           "ruoyi-local",
+		DisplayName:    "本地若依",
+		Enabled:        true,
+		Kind:           KindRuoYi,
+		BaseURL:        "http://127.0.0.1:8082",
+		IntrospectPath: "/getInfo",
+		TimeoutMS:      3000,
+		ExtraJSON:      `{"note":"demo"}`,
+	})
+	if err != nil {
+		t.Fatalf("CreatePortal: %v", err)
+	}
+	if created.Source != SourceSQLite || created.TimeoutMS != 3000 {
+		t.Fatalf("创建结果不符: %+v", created)
+	}
+
+	updated, err := UpdatePortal("ruoyi-local", PortalInput{
+		Name:           "ruoyi-local",
+		DisplayName:    "本地若依改",
+		Enabled:        false,
+		Kind:           KindRuoYi,
+		BaseURL:        "http://127.0.0.1:8083",
+		IntrospectPath: "/getInfo",
+		TimeoutMS:      4000,
+	})
+	if err != nil {
+		t.Fatalf("UpdatePortal: %v", err)
+	}
+	if updated.DisplayName != "本地若依改" || updated.Enabled || updated.TimeoutMS != 4000 {
+		t.Fatalf("更新结果不符: %+v", updated)
+	}
+
+	all, err := LoadAll()
+	if err != nil {
+		t.Fatalf("LoadAll: %v", err)
+	}
+	if len(all) != 1 || all[0].BaseURL != "http://127.0.0.1:8083" || all[0].ExtraJSON != "{}" {
+		t.Fatalf("更新持久化不符: %+v", all)
+	}
+
+	if err := DeletePortal("ruoyi-local"); err != nil {
+		t.Fatalf("DeletePortal: %v", err)
+	}
+	all, err = LoadAll()
+	if err != nil {
+		t.Fatalf("LoadAll after delete: %v", err)
+	}
+	if len(all) != 0 {
+		t.Fatalf("删除后应为空, 实得 %+v", all)
 	}
 }
 

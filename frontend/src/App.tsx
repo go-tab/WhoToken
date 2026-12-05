@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
-import type { Identity, PortalView } from './types';
+import type { Identity, PortalDraft, PortalView } from './types';
 import './styles.css';
 
 interface PortalsData { portals: PortalView[] }
@@ -36,7 +36,7 @@ const FLOWS: Record<string, PortalFlow> = {
     steps: [
       {
         title: '读取服务地址',
-        detail: '从 GET /v1/portals 拿到 base_url 与 introspect_path；地址来自后端配置，不在浏览器写死。',
+        detail: '从 GET /v1/portals 拿到 base_url 与 introspect_path；地址来自 YAML demo 或 SQLite 配置。',
       },
       {
         title: '填充路径占位符',
@@ -103,8 +103,37 @@ function flowFor(portal: PortalView): PortalFlow {
   return FLOWS[portal.kind] || FALLBACK_FLOW;
 }
 
+function emptyDraft(): PortalDraft {
+  return {
+    name: '',
+    display_name: '',
+    kind: 'jeecg',
+    base_url: '',
+    introspect_path: '/sys/thirdLogin/getLoginUser/{token}/{thirdType}/{tenantId}',
+    third_type: '',
+    tenant_id: '',
+    timeout_ms: '5000',
+    enabled: true,
+    extra_json: '{}',
+  };
+}
+
+function draftFromPortal(portal: PortalView): PortalDraft {
+  return {
+    name: portal.name,
+    display_name: portal.display_name,
+    kind: portal.kind,
+    base_url: portal.base_url,
+    introspect_path: portal.introspect_path,
+    third_type: portal.third_type,
+    tenant_id: portal.tenant_id,
+    timeout_ms: String(portal.timeout_ms),
+    enabled: portal.enabled,
+    extra_json: portal.extra_json,
+  };
+}
+
 function App() {
-  const [serviceToken, setServiceToken] = useState('');
   const [portals, setPortals] = useState<PortalView[]>([]);
   const [selectedName, setSelectedName] = useState('');
   const [tokens, setTokens] = useState<Record<string, string>>({});
@@ -114,6 +143,9 @@ function App() {
   const [globalError, setGlobalError] = useState('');
   const [loadingName, setLoadingName] = useState('');
   const [pendingToken, setPendingToken] = useState('');
+  const [draft, setDraft] = useState<PortalDraft | null>(null);
+  const [draftOriginalName, setDraftOriginalName] = useState('');
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     const fromUrl = new URLSearchParams(window.location.search).get('jeecgtoken');
@@ -125,31 +157,39 @@ function App() {
     }
   }, []);
 
+  const loadPortals = useCallback(async () => {
+    setStatus('载入中…');
+    setGlobalError('');
+    try {
+      const data = await api<PortalsData>('/v1/portals');
+      setPortals(data.portals);
+      const preferred = data.portals.find((item) => item.name === 'jeecgboot')?.name || data.portals[0]?.name || '';
+      setSelectedName(preferred);
+      setStatus(data.portals.length ? `已载入 ${data.portals.length} 个平台配置` : '没有平台配置');
+    } catch (err) {
+      setStatus('载入失败');
+      setGlobalError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadPortals();
+  }, [loadPortals]);
+
+  useEffect(() => {
+    if (!portals.length || !pendingToken) return;
+    const target = portals.find((item) => item.name === 'jeecgboot')?.name || portals[0].name;
+    setSelectedName(target);
+    setTokens((prev) => ({ ...prev, [target]: pendingToken }));
+    setPendingToken('');
+  }, [portals, pendingToken]);
+
   const selected = portals.find((item) => item.name === selectedName);
   const flow = selected ? flowFor(selected) : null;
   const token = selected ? tokens[selected.name] || '' : '';
   const identity = selected ? results[selected.name] || null : null;
   const error = selected ? errors[selected.name] || '' : '';
   const loading = Boolean(selected && loadingName === selected.name);
-
-  const loadPortals = useCallback(async () => {
-    setStatus('载入中…');
-    setGlobalError('');
-    try {
-      const data = await api<PortalsData>('/v1/portals', serviceToken);
-      setPortals(data.portals);
-      const preferred = data.portals.find((item) => item.name === 'jeecgboot')?.name || data.portals[0]?.name || '';
-      setSelectedName(preferred);
-      if (pendingToken && preferred) {
-        setTokens((prev) => ({ ...prev, [preferred]: pendingToken }));
-        setPendingToken('');
-      }
-      setStatus(data.portals.length ? `已载入 ${data.portals.length} 个平台` : '没有启用的平台');
-    } catch (err) {
-      setStatus('载入失败');
-      setGlobalError(err instanceof Error ? err.message : String(err));
-    }
-  }, [serviceToken, pendingToken]);
 
   const introspect = useCallback(async () => {
     if (!selected) return;
@@ -161,9 +201,9 @@ function App() {
     setErrors((prev) => ({ ...prev, [selected.name]: '' }));
     setResults((prev) => ({ ...prev, [selected.name]: null }));
     try {
-      const data = await api<Identity>('/v1/introspect', serviceToken, {
-        portal: selected.name,
-        jeecgtoken: token.trim(),
+      const data = await api<Identity>('/v1/introspect', {
+        method: 'POST',
+        body: { portal: selected.name, jeecgtoken: token.trim() },
       });
       setResults((prev) => ({ ...prev, [selected.name]: data }));
     } catch (err) {
@@ -174,7 +214,7 @@ function App() {
     } finally {
       setLoadingName('');
     }
-  }, [selected, serviceToken, token]);
+  }, [selected, token]);
 
   const clearToken = () => {
     if (!selected) return;
@@ -183,69 +223,184 @@ function App() {
     setErrors((prev) => ({ ...prev, [selected.name]: '' }));
   };
 
+  const updateDraft = (field: keyof PortalDraft, value: string | boolean) => {
+    setDraft((prev) => (prev ? { ...prev, [field]: value } : prev));
+  };
+
+  const saveDraft = async () => {
+    if (!draft) return;
+    setSaving(true);
+    setGlobalError('');
+    try {
+      const body = { ...draft, timeout_ms: Number(draft.timeout_ms) || 5000 };
+      if (draftOriginalName) {
+        await api<PortalView>(`/v1/portals/${encodeURIComponent(draftOriginalName)}`, {
+          method: 'PUT',
+          body,
+        });
+      } else {
+        await api<PortalView>('/v1/portals', { method: 'POST', body });
+      }
+      setDraft(null);
+      setDraftOriginalName('');
+      await loadPortals();
+      setSelectedName(body.name);
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deleteSelected = async () => {
+    if (!selected || selected.source !== 'sqlite') return;
+    if (!window.confirm(`删除 SQLite 配置「${selected.name}」？YAML demo 不受影响。`)) return;
+    setGlobalError('');
+    try {
+      await api(`/v1/portals/${encodeURIComponent(selected.name)}`, { method: 'DELETE' });
+      await loadPortals();
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   return (
     <div className="app">
       <header>
         <h1>WhoToken 调试台</h1>
-        <p>一个平台一个菜单；服务地址来自后台配置，令牌只在本次请求中使用。</p>
+        <p>内部工具：YAML 提供默认 demo，SQLite 提供页面可编辑配置；来源会明确标出。</p>
       </header>
       <div className="layout">
         <aside className="sidebar">
           <section className="side-card">
-            <h2>连接服务</h2>
-            <label>
-              服务 Bearer Token
-              <input
-                type="password"
-                value={serviceToken}
-                onChange={(event) => setServiceToken(event.target.value)}
-                placeholder="WHOTOKEN_TOKEN"
-              />
-            </label>
-            <button type="button" onClick={() => void loadPortals()}>载入门户配置</button>
+            <div className="toolbar">
+              <button type="button" onClick={() => void loadPortals()}>重新载入</button>
+              <button type="button" className="primary" onClick={() => { setDraft(emptyDraft()); setDraftOriginalName(''); }}>
+                新增 SQLite 配置
+              </button>
+            </div>
             <p className="hint">{status}</p>
             {globalError && <p className="error">{globalError}</p>}
           </section>
           <nav className="portal-nav">
-            <h2>平台</h2>
+            <h2>平台配置</h2>
             {portals.length ? (
               <div className="portal-list">
                 {portals.map((portal) => (
                   <button
-                    key={portal.name}
+                    key={`${portal.source}:${portal.name}`}
                     type="button"
                     className={`portal-item ${portal.name === selectedName ? 'active' : ''}`}
                     onClick={() => setSelectedName(portal.name)}
                   >
-                    <span className="portal-name">{portal.name}</span>
-                    <span className="portal-kind">{portal.kind}</span>
+                    <span className="portal-name">
+                      <span className={`dot ${portal.enabled ? 'on' : ''}`} />
+                      {portal.name}
+                    </span>
+                    <span className="portal-meta">
+                      <span className="portal-kind">{portal.kind}</span>
+                      <span className={`source-badge ${portal.source}`}>{portal.source}</span>
+                    </span>
                   </button>
                 ))}
               </div>
             ) : (
-              <p className="hint">尚未载入。若后台配置没有 enabled:true 的平台，请先启用并重启后端。</p>
+              <p className="hint">没有配置。YAML demo 应保证至少有一条默认配置。</p>
             )}
           </nav>
         </aside>
 
         <main className="content">
+          {draft && (
+            <section className="card">
+              <h2>{draftOriginalName ? `编辑 SQLite 配置：${draftOriginalName}` : '新增 SQLite 配置'}</h2>
+              <p className="hint">YAML demo 只读；这里只写 SQLite 配置。同名时 SQLite 会覆盖 YAML。</p>
+              <div className="form-grid">
+                <label>平台名
+                  <input
+                    value={draft.name}
+                    disabled={Boolean(draftOriginalName)}
+                    onChange={(event) => updateDraft('name', event.target.value)}
+                    placeholder="jeecgboot"
+                  />
+                </label>
+                <label>显示名
+                  <input value={draft.display_name} onChange={(event) => updateDraft('display_name', event.target.value)} />
+                </label>
+                <label>类型 kind
+                  <input value={draft.kind} onChange={(event) => updateDraft('kind', event.target.value)} placeholder="jeecg / ruoyi" />
+                </label>
+                <label>超时（毫秒）
+                  <input value={draft.timeout_ms} onChange={(event) => updateDraft('timeout_ms', event.target.value)} />
+                </label>
+                <label className="wide-field">验真基址
+                  <input value={draft.base_url} onChange={(event) => updateDraft('base_url', event.target.value)} placeholder="http://127.0.0.1:8080/jeecg-boot" />
+                </label>
+                <label className="wide-field">验真路径
+                  <input value={draft.introspect_path} onChange={(event) => updateDraft('introspect_path', event.target.value)} />
+                </label>
+                <label>thirdType
+                  <input value={draft.third_type} onChange={(event) => updateDraft('third_type', event.target.value)} />
+                </label>
+                <label>tenantId
+                  <input value={draft.tenant_id} onChange={(event) => updateDraft('tenant_id', event.target.value)} />
+                </label>
+                <label className="wide-field">扩展字段 extra_json
+                  <textarea rows={3} value={draft.extra_json} onChange={(event) => updateDraft('extra_json', event.target.value)} />
+                </label>
+                <label className="checkbox-field">
+                  <input
+                    type="checkbox"
+                    checked={draft.enabled}
+                    onChange={(event) => updateDraft('enabled', event.target.checked)}
+                  />
+                  启用该配置
+                </label>
+              </div>
+              <div className="actions">
+                <button type="button" className="primary" disabled={saving} onClick={() => void saveDraft()}>
+                  {saving ? '保存中…' : '保存配置'}
+                </button>
+                <button type="button" onClick={() => { setDraft(null); setDraftOriginalName(''); }}>取消</button>
+              </div>
+            </section>
+          )}
+
           {!selected || !flow ? (
             <section className="card empty">
-              <h2>选择一个平台</h2>
-              <p className="hint">先在左侧输入服务 token 并载入门户配置，然后选择一个平台查看地址、流程和验真结果。</p>
+              <h2>选择一个平台配置</h2>
+              <p className="hint">左侧选择一个平台查看地址、流程和验真结果，也可以新增 SQLite 配置。</p>
             </section>
           ) : (
             <>
               <section className="card">
-                <h2>{selected.name} · 服务地址</h2>
-                <p className="hint">来源：GET /v1/portals（后端配置）。这里只展示，浏览器不直接修改后台配置。</p>
+                <div className="card-heading">
+                  <h2>{selected.name} · 服务地址</h2>
+                  <div className="card-actions">
+                    {selected.source === 'sqlite' ? (
+                      <>
+                        <button type="button" onClick={() => { setDraft(draftFromPortal(selected)); setDraftOriginalName(selected.name); }}>编辑</button>
+                        <button type="button" onClick={() => void deleteSelected()}>删除</button>
+                      </>
+                    ) : (
+                      <span className="hint">YAML demo 只读</span>
+                    )}
+                  </div>
+                </div>
+                <p className="hint">
+                  来源：<span className={`source-badge ${selected.source}`}>{selected.source}</span>
+                  {selected.source === 'sqlite' ? ' 页面可编辑' : ' 默认 demo，只读'}
+                </p>
                 <dl>
-                  <dt>平台名</dt><dd>{selected.name}</dd>
+                  <dt>显示名</dt><dd>{selected.display_name || '—'}</dd>
                   <dt>类型</dt><dd>{selected.kind}</dd>
+                  <dt>状态</dt><dd>{selected.enabled ? '启用' : '停用'}</dd>
                   <dt>验真基址</dt><dd>{selected.base_url || '—'}</dd>
                   <dt>验真路径</dt><dd>{selected.introspect_path || '—'}</dd>
                   <dt>thirdType</dt><dd>{selected.third_type || '（默认）'}</dd>
                   <dt>tenantId</dt><dd>{selected.tenant_id || '（默认）'}</dd>
+                  <dt>超时</dt><dd>{selected.timeout_ms}ms</dd>
+                  <dt>扩展字段</dt><dd>{selected.extra_json}</dd>
                 </dl>
               </section>
 

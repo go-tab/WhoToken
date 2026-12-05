@@ -1,10 +1,30 @@
+export type ConfigSource = 'yaml' | 'sqlite';
+
 export interface PortalView {
   name: string;
+  display_name: string;
+  kind: string;
+  source: ConfigSource;
+  enabled: boolean;
+  base_url: string;
+  introspect_path: string;
+  third_type: string;
+  tenant_id: string;
+  timeout_ms: number;
+  extra_json: string;
+}
+
+export interface PortalDraft {
+  name: string;
+  display_name: string;
   kind: string;
   base_url: string;
   introspect_path: string;
   third_type: string;
   tenant_id: string;
+  timeout_ms: string;
+  enabled: boolean;
+  extra_json: string;
 }
 
 export interface Identity {

@@ -9,4 +9,6 @@ frontend/dist/
 backend/internal/web/static/*
 !backend/internal/web/static/.gitkeep
 backend/tmp/
+backend/data/
+data/
 /dist/
