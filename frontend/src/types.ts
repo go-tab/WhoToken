@@ -3,6 +3,7 @@ export type ConfigSource = 'yaml' | 'sqlite';
 export interface PortalView {
   name: string;
   display_name: string;
+  category: string;
   kind: string;
   source: ConfigSource;
   enabled: boolean;
@@ -17,6 +18,7 @@ export interface PortalView {
 export interface PortalDraft {
   name: string;
   display_name: string;
+  category: string;
   kind: string;
   base_url: string;
   introspect_path: string;

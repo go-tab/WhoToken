@@ -83,12 +83,20 @@ backend/data/whotoken.db
 
 可用 `WHOTOKEN_DB` 覆盖。数据库表在首次启动时自动创建。页面里的新增、编辑、删除、启停只作用于 SQLite。
 
+### 实例命名与分类
+
+- `name` 是**具体实例名**，建议写成「平台族 + 版本 + 特殊配置」，例如 `jeecg-3.8.3-dataportal`、`jeecg-3.8.3-sb2`、`ruoyi-3.9.2-getinfo`；
+- `category` 是**产品分类标签**，例如 `jeecgboot`、`ruoyi`，用于左侧分组和配置清单标签；
+- `kind` 是插件类型，例如 `jeecg`、`ruoyi`；
+- 一个实例名只对应一条生效配置，不再把「demo 同名配置」和「本地启用同名配置」重复列出来。
+
 ### 合并规则
 
 - YAML 先加载，SQLite 后加载；
+- 同名 YAML 配置由后加载文件覆盖前加载文件（`*.local.yaml` 通常覆盖 `example.yaml`）；
 - `name` 是运行时路由键；
-- 同名配置由 SQLite 覆盖 YAML，并标记 `source=sqlite`；
-- `GET /v1/portals` 和页面菜单都显示 `source`。
+- 同名 SQLite 配置最终覆盖 YAML，并标记 `source=sqlite`；
+- `GET /v1/portals` 和配置清单都显示 `name`、`display_name`、`category`、`kind`、`source`。
 
 ## 环境变量
 
@@ -158,7 +166,7 @@ import (
 
 func main() {
 	c := &client.Client{BaseURL: "http://127.0.0.1:19080"}
-	identity, err := c.Introspect(context.Background(), "jeecgboot", " jwt.token.here ")
+	identity, err := c.Introspect(context.Background(), "jeecg-3.8.3-dataportal", " jwt.token.here ")
 	if err != nil {
 		log.Fatal(err)
 	}

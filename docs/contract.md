@@ -18,7 +18,7 @@
 
 ## GET /v1/portals
 
-返回 YAML demo 与 SQLite 配置合并后的平台清单，供调试台展示。**不含任何凭据**。
+返回 YAML demo 与 SQLite 配置合并后的实例清单，供调试台展示。**不含任何凭据**。
 
 ```json
 {
@@ -27,8 +27,9 @@
   "data": {
     "portals": [
       {
-        "name": "jeecgboot",
-        "display_name": "JeecgBoot 演示",
+        "name": "jeecg-3.8.3-dataportal",
+        "display_name": "JeecgBoot 3.8.3 · 数据门户",
+        "category": "jeecgboot",
         "kind": "jeecg",
         "source": "yaml",
         "enabled": true,
@@ -44,6 +45,17 @@
 }
 ```
 
+字段含义：
+
+| 字段 | 含义 |
+| --- | --- |
+| `name` | 具体实例名，也是 `/v1/introspect` 的 `portal` 值 |
+| `display_name` | 页面显示名 |
+| `category` | 产品分类标签，用于列表分组 |
+| `kind` | 插件类型 |
+| `source` | 配置来源 |
+| `enabled` | 是否参与验真 |
+
 `source` 取值：
 
 | 值 | 含义 |
@@ -51,7 +63,11 @@
 | `yaml` | 默认 demo 配置，只读 |
 | `sqlite` | 页面可编辑配置 |
 
-同名配置由 SQLite 覆盖 YAML，并返回 `source=sqlite`。
+合并规则：
+
+- 同名 YAML 由后加载文件覆盖前加载文件；
+- 同名 SQLite 最终覆盖 YAML，并返回 `source=sqlite`；
+- `name` 在最终清单里唯一。
 
 ## POST /v1/portals
 
@@ -59,8 +75,9 @@
 
 ```json
 {
-  "name": "jeecgboot",
+  "name": "jeecg-3.8.3-dataportal",
   "display_name": "本地 JeecgBoot",
+  "category": "jeecgboot",
   "enabled": true,
   "kind": "jeecg",
   "base_url": "http://127.0.0.1:8080/jeecg-boot",
@@ -72,7 +89,7 @@
 }
 ```
 
-响应 `data` 为新增后的平台对象，`source=sqlite`。
+响应 `data` 为新增后的实例对象，`source=sqlite`。
 
 ## PUT /v1/portals/{name}
 
@@ -89,10 +106,10 @@
 请求体：
 
 ```json
-{ "portal": "jeecgboot", "token": "<门户 JWT>" }
+{ "portal": "jeecg-3.8.3-dataportal", "token": "<门户 JWT>" }
 ```
 
-字段 `portal` 为配置里的平台名，`token` 为门户带出的令牌明文。兼容别名 `jeecgtoken`：当 `token` 为空时取 `jeecgtoken`。
+字段 `portal` 为配置里的实例名，`token` 为门户带出的令牌明文。兼容别名 `jeecgtoken`：当 `token` 为空时取 `jeecgtoken`。
 
 响应 `data` 为归一身份：
 
@@ -135,14 +152,15 @@
 
 ### SQLite 可编辑配置
 
-`WHOTOKEN_DB` 指向 SQLite 数据库文件，默认 `backend/data/whotoken.db`。表在首次启动时自动创建。
+`WHOTOKEN_DB` 指向 SQLite 数据库文件，默认 `backend/data/whotoken.db`。表在首次启动时自动创建，并自动补齐 `category` 字段。
 
 配置字段：
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `name` | 是 | 路由标识，请求体 `portal` 取该值 |
+| `name` | 是 | 具体实例名，建议「平台族 + 版本 + 特殊配置」 |
 | `display_name` | 否 | 页面显示名 |
+| `category` | 否 | 产品分类标签；缺省时 `jeecg → jeecgboot`，`ruoyi → ruoyi` |
 | `enabled` | 是 | false 不参与验真 |
 | `kind` | 否 | 插件类型，缺省 `jeecg`；合法性由注册表动态校验 |
 | `base_url` | 是 | 门户后端地址，含 scheme/host/port/上下文路径 |

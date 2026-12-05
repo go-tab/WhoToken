@@ -24,10 +24,11 @@ const (
 )
 
 // Portal 一个外部门户接线。
-// Source 表示配置来源：yaml 为默认 demo，sqlite 为页面可编辑配置。
+// Category 是产品分类标签，Name 是具体实例名；Source 表示配置来源。
 type Portal struct {
 	Name           string `yaml:"name"`
 	DisplayName    string `yaml:"display_name"`
+	Category       string `yaml:"category"`
 	Enabled        bool   `yaml:"enabled"`
 	BaseURL        string `yaml:"base_url"`
 	IntrospectPath string `yaml:"introspect_path"`
@@ -43,7 +44,8 @@ type Config struct {
 	Portals []Portal `yaml:"portals"`
 }
 
-// LoadAll 合并 YAML 与 SQLite 配置。同名时 SQLite 覆盖 YAML，并保留来源标记。
+// LoadAll 合并 YAML 与 SQLite 配置。
+// 同名 YAML 由后加载的文件覆盖；同名 SQLite 最终覆盖 YAML，并保留来源标记。
 func LoadAll() ([]Portal, error) {
 	yamlPortals, err := loadYAML()
 	if err != nil {
@@ -58,6 +60,10 @@ func LoadAll() ([]Portal, error) {
 	index := make(map[string]int, len(yamlPortals)+len(sqlitePortals))
 	for _, p := range yamlPortals {
 		p.Source = SourceYAML
+		if i, ok := index[p.Name]; ok {
+			merged[i] = p
+			continue
+		}
 		index[p.Name] = len(merged)
 		merged = append(merged, p)
 	}
@@ -105,6 +111,11 @@ func loadYAML() ([]Portal, error) {
 		for _, p := range cfg.Portals {
 			p.Source = SourceYAML
 			p.Name = strings.TrimSpace(p.Name)
+			p.Kind = strings.TrimSpace(p.Kind)
+			p.Category = strings.TrimSpace(p.Category)
+			if p.Category == "" {
+				p.Category = defaultCategory(p.Kind)
+			}
 			if p.TimeoutMS <= 0 {
 				p.TimeoutMS = 5000
 			}
@@ -136,6 +147,10 @@ func normalize(p *Portal) error {
 	if p.Kind == "" {
 		p.Kind = KindJeecg
 	}
+	p.Category = strings.TrimSpace(p.Category)
+	if p.Category == "" {
+		p.Category = defaultCategory(p.Kind)
+	}
 	prov, ok := providerFor(p.Kind)
 	if !ok {
 		return fmt.Errorf("kind 未注册: %q（已注册: %s）", p.Kind, strings.Join(providerKinds(), ", "))
@@ -150,6 +165,17 @@ func normalize(p *Portal) error {
 		p.ExtraJSON = "{}"
 	}
 	return nil
+}
+
+func defaultCategory(kind string) string {
+	switch strings.TrimSpace(kind) {
+	case "", KindJeecg:
+		return "jeecgboot"
+	case KindRuoYi:
+		return "ruoyi"
+	default:
+		return strings.TrimSpace(kind)
+	}
 }
 
 type configSource struct {

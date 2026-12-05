@@ -36,6 +36,7 @@ type Identity struct {
 type PortalView struct {
 	Name           string `json:"name"`
 	DisplayName    string `json:"display_name"`
+	Category       string `json:"category"`
 	Kind           string `json:"kind"`
 	Source         string `json:"source"`
 	Enabled        bool   `json:"enabled"`

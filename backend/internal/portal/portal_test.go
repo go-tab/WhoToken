@@ -61,8 +61,46 @@ func TestLoadEnabledDropIn(t *testing.T) {
 	if p1.Source != SourceYAML {
 		t.Fatalf("YAML 来源标记错误: %q", p1.Source)
 	}
+	if p1.Category != "jeecgboot" {
+		t.Fatalf("jeecg 默认分类应为 jeecgboot: %q", p1.Category)
+	}
 	if got["p2"].BaseURL != "https://portal.example.com" || got["p2"].IntrospectPath != "/introspect/{token}" {
 		t.Fatalf("ruoyi 默认值/base_url 归一失败: %+v", got["p2"])
+	}
+	if got["p2"].Category != "ruoyi" {
+		t.Fatalf("ruoyi 默认分类应为 ruoyi: %q", got["p2"].Category)
+	}
+}
+
+func TestYAMLDuplicateNamesKeepLast(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, "example.yaml", `portals:
+  - name: jeecg-3.8.3-dataportal
+    enabled: false
+    base_url: http://127.0.0.1:8080/jeecg-boot
+    introspect_path: /demo/{token}
+`)
+	writeConfig(t, dir, "z.local.yaml", `portals:
+  - name: jeecg-3.8.3-dataportal
+    display_name: 本地启用实例
+    category: jeecgboot
+    enabled: true
+    kind: jeecg
+    base_url: http://127.0.0.1:8080/jeecg-boot
+    introspect_path: /local/{token}
+`)
+	t.Setenv(envConfigKey, dir)
+	setTestDB(t)
+
+	all, err := LoadAll()
+	if err != nil {
+		t.Fatalf("LoadAll: %v", err)
+	}
+	if len(all) != 1 {
+		t.Fatalf("同名 YAML 应只保留 1 条, 实得 %d: %+v", len(all), all)
+	}
+	if !all[0].Enabled || all[0].IntrospectPath != "/local/{token}" || all[0].Source != SourceYAML {
+		t.Fatalf("后加载的 YAML 应覆盖前加载的同名配置: %+v", all[0])
 	}
 }
 
@@ -94,6 +132,7 @@ func TestSQLiteOverridesYAMLWithSource(t *testing.T) {
 
 	_, err := CreatePortal(PortalInput{
 		Name:           "jeecgboot",
+		Category:       "jeecgboot",
 		Enabled:        true,
 		Kind:           KindJeecg,
 		BaseURL:        "http://sqlite.local",
@@ -120,8 +159,9 @@ func TestPortalCRUD(t *testing.T) {
 	setTestDB(t)
 
 	created, err := CreatePortal(PortalInput{
-		Name:           "ruoyi-local",
+		Name:           "ruoyi-3.9.2-getinfo",
 		DisplayName:    "本地若依",
+		Category:       "ruoyi",
 		Enabled:        true,
 		Kind:           KindRuoYi,
 		BaseURL:        "http://127.0.0.1:8082",
@@ -132,13 +172,14 @@ func TestPortalCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePortal: %v", err)
 	}
-	if created.Source != SourceSQLite || created.TimeoutMS != 3000 {
+	if created.Source != SourceSQLite || created.TimeoutMS != 3000 || created.Category != "ruoyi" {
 		t.Fatalf("创建结果不符: %+v", created)
 	}
 
-	updated, err := UpdatePortal("ruoyi-local", PortalInput{
-		Name:           "ruoyi-local",
+	updated, err := UpdatePortal("ruoyi-3.9.2-getinfo", PortalInput{
+		Name:           "ruoyi-3.9.2-getinfo",
 		DisplayName:    "本地若依改",
+		Category:       "ruoyi",
 		Enabled:        false,
 		Kind:           KindRuoYi,
 		BaseURL:        "http://127.0.0.1:8083",
@@ -156,11 +197,11 @@ func TestPortalCRUD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAll: %v", err)
 	}
-	if len(all) != 1 || all[0].BaseURL != "http://127.0.0.1:8083" || all[0].ExtraJSON != "{}" {
+	if len(all) != 1 || all[0].BaseURL != "http://127.0.0.1:8083" || all[0].Category != "ruoyi" || all[0].ExtraJSON != "{}" {
 		t.Fatalf("更新持久化不符: %+v", all)
 	}
 
-	if err := DeletePortal("ruoyi-local"); err != nil {
+	if err := DeletePortal("ruoyi-3.9.2-getinfo"); err != nil {
 		t.Fatalf("DeletePortal: %v", err)
 	}
 	all, err = LoadAll()

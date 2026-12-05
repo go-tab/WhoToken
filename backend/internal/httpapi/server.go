@@ -93,7 +93,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 
 func portalView(p portal.Portal) map[string]any {
 	return map[string]any{
-		"name": p.Name, "display_name": p.DisplayName, "kind": p.Kind,
+		"name": p.Name, "display_name": p.DisplayName, "category": p.Category, "kind": p.Kind,
 		"source": p.Source, "enabled": p.Enabled,
 		"base_url": p.BaseURL, "introspect_path": p.IntrospectPath,
 		"third_type": p.ThirdType, "tenant_id": p.TenantID,

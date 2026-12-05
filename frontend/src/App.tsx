@@ -107,6 +107,7 @@ function emptyDraft(): PortalDraft {
   return {
     name: '',
     display_name: '',
+    category: 'jeecgboot',
     kind: 'jeecg',
     base_url: '',
     introspect_path: '/sys/thirdLogin/getLoginUser/{token}/{thirdType}/{tenantId}',
@@ -122,6 +123,7 @@ function draftFromPortal(portal: PortalView): PortalDraft {
   return {
     name: portal.name,
     display_name: portal.display_name,
+    category: portal.category,
     kind: portal.kind,
     base_url: portal.base_url,
     introspect_path: portal.introspect_path,
@@ -163,9 +165,12 @@ function App() {
     try {
       const data = await api<PortalsData>('/v1/portals');
       setPortals(data.portals);
-      const preferred = data.portals.find((item) => item.name === 'jeecgboot')?.name || data.portals[0]?.name || '';
+      const preferred =
+        data.portals.find((item) => item.category === 'jeecgboot' && item.enabled)?.name ||
+        data.portals[0]?.name ||
+        '';
       setSelectedName(preferred);
-      setStatus(data.portals.length ? `已载入 ${data.portals.length} 个平台配置` : '没有平台配置');
+      setStatus(data.portals.length ? `已载入 ${data.portals.length} 个平台实例` : '没有平台实例');
     } catch (err) {
       setStatus('载入失败');
       setGlobalError(err instanceof Error ? err.message : String(err));
@@ -178,7 +183,9 @@ function App() {
 
   useEffect(() => {
     if (!portals.length || !pendingToken) return;
-    const target = portals.find((item) => item.name === 'jeecgboot')?.name || portals[0].name;
+    const target =
+      portals.find((item) => item.category === 'jeecgboot' && item.enabled)?.name ||
+      portals[0].name;
     setSelectedName(target);
     setTokens((prev) => ({ ...prev, [target]: pendingToken }));
     setPendingToken('');
@@ -190,6 +197,7 @@ function App() {
   const identity = selected ? results[selected.name] || null : null;
   const error = selected ? errors[selected.name] || '' : '';
   const loading = Boolean(selected && loadingName === selected.name);
+  const categories = Array.from(new Set(portals.map((item) => item.category || item.kind))).sort();
 
   const introspect = useCallback(async () => {
     if (!selected) return;
@@ -227,6 +235,16 @@ function App() {
     setDraft((prev) => (prev ? { ...prev, [field]: value } : prev));
   };
 
+  const openCreate = () => {
+    setDraft(emptyDraft());
+    setDraftOriginalName('');
+  };
+
+  const openEdit = (portal: PortalView) => {
+    setDraft(draftFromPortal(portal));
+    setDraftOriginalName(portal.name);
+  };
+
   const saveDraft = async () => {
     if (!draft) return;
     setSaving(true);
@@ -252,12 +270,11 @@ function App() {
     }
   };
 
-  const deleteSelected = async () => {
-    if (!selected || selected.source !== 'sqlite') return;
-    if (!window.confirm(`删除 SQLite 配置「${selected.name}」？YAML demo 不受影响。`)) return;
+  const deleteByName = async (name: string) => {
+    if (!window.confirm(`删除 SQLite 配置「${name}」？YAML demo 不受影响。`)) return;
     setGlobalError('');
     try {
-      await api(`/v1/portals/${encodeURIComponent(selected.name)}`, { method: 'DELETE' });
+      await api(`/v1/portals/${encodeURIComponent(name)}`, { method: 'DELETE' });
       await loadPortals();
     } catch (err) {
       setGlobalError(err instanceof Error ? err.message : String(err));
@@ -268,40 +285,51 @@ function App() {
     <div className="app">
       <header>
         <h1>WhoToken 调试台</h1>
-        <p>内部工具：YAML 提供默认 demo，SQLite 提供页面可编辑配置；来源会明确标出。</p>
+        <p>内部工具：按实例名区分接线，按 category 分类；YAML 是默认 demo，SQLite 是页面可编辑配置。</p>
       </header>
       <div className="layout">
         <aside className="sidebar">
           <section className="side-card">
             <div className="toolbar">
               <button type="button" onClick={() => void loadPortals()}>重新载入</button>
-              <button type="button" className="primary" onClick={() => { setDraft(emptyDraft()); setDraftOriginalName(''); }}>
-                新增 SQLite 配置
-              </button>
+              <button type="button" className="primary" onClick={openCreate}>新增 SQLite 配置</button>
             </div>
             <p className="hint">{status}</p>
             {globalError && <p className="error">{globalError}</p>}
           </section>
           <nav className="portal-nav">
-            <h2>平台配置</h2>
+            <h2>平台实例</h2>
             {portals.length ? (
-              <div className="portal-list">
-                {portals.map((portal) => (
-                  <button
-                    key={`${portal.source}:${portal.name}`}
-                    type="button"
-                    className={`portal-item ${portal.name === selectedName ? 'active' : ''}`}
-                    onClick={() => setSelectedName(portal.name)}
-                  >
-                    <span className="portal-name">
-                      <span className={`dot ${portal.enabled ? 'on' : ''}`} />
-                      {portal.name}
-                    </span>
-                    <span className="portal-meta">
-                      <span className="portal-kind">{portal.kind}</span>
-                      <span className={`source-badge ${portal.source}`}>{portal.source}</span>
-                    </span>
-                  </button>
+              <div className="portal-groups">
+                {categories.map((category) => (
+                  <div key={category} className="portal-group">
+                    <div className="group-label">
+                      <span className="category-badge">{category}</span>
+                      <span className="hint">{portals.filter((item) => item.category === category).length} 个实例</span>
+                    </div>
+                    {portals
+                      .filter((item) => item.category === category)
+                      .map((portal) => (
+                        <button
+                          key={portal.name}
+                          type="button"
+                          className={`portal-item ${portal.name === selectedName ? 'active' : ''}`}
+                          onClick={() => setSelectedName(portal.name)}
+                        >
+                          <span className="portal-main">
+                            <span className="portal-name">
+                              <span className={`dot ${portal.enabled ? 'on' : ''}`} />
+                              {portal.name}
+                            </span>
+                            <span className="portal-display">{portal.display_name || '未命名实例'}</span>
+                          </span>
+                          <span className="portal-meta">
+                            <span className="portal-kind">{portal.kind}</span>
+                            <span className={`source-badge ${portal.source}`}>{portal.source}</span>
+                          </span>
+                        </button>
+                      ))}
+                  </div>
                 ))}
               </div>
             ) : (
@@ -311,23 +339,83 @@ function App() {
         </aside>
 
         <main className="content">
+          <section className="card list-card">
+            <div className="card-heading">
+              <h2>配置清单</h2>
+              <span className="hint">同名配置只显示一条：YAML 后加载覆盖前加载，SQLite 覆盖 YAML</span>
+            </div>
+            {portals.length ? (
+              <div className="table-scroll">
+                <table className="config-table">
+                  <thead>
+                    <tr>
+                      <th>实例名 / 显示名</th>
+                      <th>分类标签</th>
+                      <th>插件 kind</th>
+                      <th>来源</th>
+                      <th>状态</th>
+                      <th>服务地址</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {portals.map((portal) => (
+                      <tr key={portal.name} className={portal.name === selectedName ? 'active-row' : ''}>
+                        <td>
+                          <button type="button" className="link-button" onClick={() => setSelectedName(portal.name)}>
+                            {portal.name}
+                          </button>
+                          <div className="subtext">{portal.display_name || '—'}</div>
+                        </td>
+                        <td><span className="category-badge">{portal.category || '—'}</span></td>
+                        <td><span className="portal-kind">{portal.kind}</span></td>
+                        <td><span className={`source-badge ${portal.source}`}>{portal.source}</span></td>
+                        <td>
+                          <span className={`dot ${portal.enabled ? 'on' : ''}`} />
+                          {portal.enabled ? '启用' : '停用'}
+                        </td>
+                        <td className="address" title={portal.base_url}>{portal.base_url || '—'}</td>
+                        <td>
+                          <div className="row-actions">
+                            <button type="button" onClick={() => setSelectedName(portal.name)}>查看</button>
+                            {portal.source === 'sqlite' && (
+                              <>
+                                <button type="button" onClick={() => openEdit(portal)}>编辑</button>
+                                <button type="button" onClick={() => void deleteByName(portal.name)}>删除</button>
+                              </>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="hint">暂无配置。</p>
+            )}
+          </section>
+
           {draft && (
             <section className="card">
               <h2>{draftOriginalName ? `编辑 SQLite 配置：${draftOriginalName}` : '新增 SQLite 配置'}</h2>
-              <p className="hint">YAML demo 只读；这里只写 SQLite 配置。同名时 SQLite 会覆盖 YAML。</p>
+              <p className="hint">实例名建议写成「平台族 + 版本 + 特殊配置」，例如 jeecg-3.8.3-dataportal；category 用于页面分类标签。</p>
               <div className="form-grid">
-                <label>平台名
+                <label>实例名 name
                   <input
                     value={draft.name}
                     disabled={Boolean(draftOriginalName)}
                     onChange={(event) => updateDraft('name', event.target.value)}
-                    placeholder="jeecgboot"
+                    placeholder="jeecg-3.8.3-dataportal"
                   />
                 </label>
                 <label>显示名
-                  <input value={draft.display_name} onChange={(event) => updateDraft('display_name', event.target.value)} />
+                  <input value={draft.display_name} onChange={(event) => updateDraft('display_name', event.target.value)} placeholder="JeecgBoot 3.8.3 · 数据门户" />
                 </label>
-                <label>类型 kind
+                <label>分类标签 category
+                  <input value={draft.category} onChange={(event) => updateDraft('category', event.target.value)} placeholder="jeecgboot / ruoyi" />
+                </label>
+                <label>插件 kind
                   <input value={draft.kind} onChange={(event) => updateDraft('kind', event.target.value)} placeholder="jeecg / ruoyi" />
                 </label>
                 <label>超时（毫秒）
@@ -368,19 +456,22 @@ function App() {
 
           {!selected || !flow ? (
             <section className="card empty">
-              <h2>选择一个平台配置</h2>
-              <p className="hint">左侧选择一个平台查看地址、流程和验真结果，也可以新增 SQLite 配置。</p>
+              <h2>选择一个平台实例</h2>
+              <p className="hint">在左侧或配置清单里选择一个实例查看地址、流程和验真结果，也可以新增 SQLite 配置。</p>
             </section>
           ) : (
             <>
               <section className="card">
                 <div className="card-heading">
-                  <h2>{selected.name} · 服务地址</h2>
+                  <div>
+                    <h2>{selected.display_name || selected.name}</h2>
+                    <p className="instance-name">实例名：<code>{selected.name}</code></p>
+                  </div>
                   <div className="card-actions">
                     {selected.source === 'sqlite' ? (
                       <>
-                        <button type="button" onClick={() => { setDraft(draftFromPortal(selected)); setDraftOriginalName(selected.name); }}>编辑</button>
-                        <button type="button" onClick={() => void deleteSelected()}>删除</button>
+                        <button type="button" onClick={() => openEdit(selected)}>编辑</button>
+                        <button type="button" onClick={() => void deleteByName(selected.name)}>删除</button>
                       </>
                     ) : (
                       <span className="hint">YAML demo 只读</span>
@@ -388,12 +479,12 @@ function App() {
                   </div>
                 </div>
                 <p className="hint">
+                  分类：<span className="category-badge">{selected.category || '—'}</span>
                   来源：<span className={`source-badge ${selected.source}`}>{selected.source}</span>
                   {selected.source === 'sqlite' ? ' 页面可编辑' : ' 默认 demo，只读'}
                 </p>
                 <dl>
-                  <dt>显示名</dt><dd>{selected.display_name || '—'}</dd>
-                  <dt>类型</dt><dd>{selected.kind}</dd>
+                  <dt>插件类型</dt><dd>{selected.kind}</dd>
                   <dt>状态</dt><dd>{selected.enabled ? '启用' : '停用'}</dd>
                   <dt>验真基址</dt><dd>{selected.base_url || '—'}</dd>
                   <dt>验真路径</dt><dd>{selected.introspect_path || '—'}</dd>
@@ -440,7 +531,7 @@ function App() {
                   </button>
                   <button type="button" onClick={clearToken}>清空</button>
                 </div>
-                <p className="hint">支持从地址栏 <code>?jeecgtoken=...</code> 自动填入首个或 jeecgboot 平台。</p>
+                <p className="hint">支持从地址栏 <code>?jeecgtoken=...</code> 自动填入首个启用的 jeecgboot 分类实例。</p>
                 {error && <p className="error">{error}</p>}
               </section>
 

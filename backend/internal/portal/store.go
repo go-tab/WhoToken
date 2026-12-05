@@ -19,6 +19,7 @@ const (
 	portalTableSQL = `CREATE TABLE IF NOT EXISTS portals (
 		name TEXT PRIMARY KEY,
 		display_name TEXT NOT NULL DEFAULT '',
+		category TEXT NOT NULL DEFAULT '',
 		kind TEXT NOT NULL DEFAULT 'jeecg',
 		base_url TEXT NOT NULL DEFAULT '',
 		introspect_path TEXT NOT NULL DEFAULT '',
@@ -38,6 +39,7 @@ var ErrNotFound = errors.New("配置不存在")
 type PortalInput struct {
 	Name           string `json:"name"`
 	DisplayName    string `json:"display_name"`
+	Category       string `json:"category"`
 	Enabled        bool   `json:"enabled"`
 	Kind           string `json:"kind"`
 	BaseURL        string `json:"base_url"`
@@ -73,11 +75,48 @@ func openDB() (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("连接数据库失败: %w", err)
 	}
-	if _, err := db.Exec(portalTableSQL); err != nil {
+	if err := initSchema(db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("初始化数据库失败: %w", err)
+		return nil, err
 	}
 	return db, nil
+}
+
+func initSchema(db *sql.DB) error {
+	if _, err := db.Exec(portalTableSQL); err != nil {
+		return fmt.Errorf("初始化数据库失败: %w", err)
+	}
+	hasCategory, err := hasColumn(db, "category")
+	if err != nil {
+		return fmt.Errorf("检查数据库结构失败: %w", err)
+	}
+	if !hasCategory {
+		if _, err := db.Exec(`ALTER TABLE portals ADD COLUMN category TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("补充 category 字段失败: %w", err)
+		}
+	}
+	return nil
+}
+
+func hasColumn(db *sql.DB, column string) (bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(portals)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, columnType string
+		var notNull, primaryKey int
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func loadSQLite() ([]Portal, error) {
@@ -87,7 +126,7 @@ func loadSQLite() ([]Portal, error) {
 	}
 	defer db.Close()
 
-	rows, err := db.Query(`SELECT name, display_name, kind, base_url, introspect_path, third_type, tenant_id, timeout_ms, enabled, extra_json FROM portals`)
+	rows, err := db.Query(`SELECT name, display_name, category, kind, base_url, introspect_path, third_type, tenant_id, timeout_ms, enabled, extra_json FROM portals`)
 	if err != nil {
 		return nil, fmt.Errorf("读取 SQLite 配置失败: %w", err)
 	}
@@ -98,7 +137,7 @@ func loadSQLite() ([]Portal, error) {
 		var p Portal
 		var enabled int
 		if err := rows.Scan(
-			&p.Name, &p.DisplayName, &p.Kind, &p.BaseURL, &p.IntrospectPath,
+			&p.Name, &p.DisplayName, &p.Category, &p.Kind, &p.BaseURL, &p.IntrospectPath,
 			&p.ThirdType, &p.TenantID, &p.TimeoutMS, &enabled, &p.ExtraJSON,
 		); err != nil {
 			return nil, fmt.Errorf("读取 SQLite 配置失败: %w", err)
@@ -106,8 +145,13 @@ func loadSQLite() ([]Portal, error) {
 		p.Enabled = enabled != 0
 		p.Source = SourceSQLite
 		p.Name = strings.TrimSpace(p.Name)
+		p.Kind = strings.TrimSpace(p.Kind)
+		p.Category = strings.TrimSpace(p.Category)
 		if p.Kind == "" {
 			p.Kind = KindJeecg
+		}
+		if p.Category == "" {
+			p.Category = defaultCategory(p.Kind)
 		}
 		if p.TimeoutMS <= 0 {
 			p.TimeoutMS = 5000
@@ -141,9 +185,9 @@ func CreatePortal(input PortalInput) (Portal, error) {
 	defer db.Close()
 
 	_, err = db.Exec(`INSERT INTO portals
-		(name, display_name, kind, base_url, introspect_path, third_type, tenant_id, timeout_ms, enabled, extra_json, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.Name, p.DisplayName, p.Kind, p.BaseURL, p.IntrospectPath, p.ThirdType,
+		(name, display_name, category, kind, base_url, introspect_path, third_type, tenant_id, timeout_ms, enabled, extra_json, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.Name, p.DisplayName, p.Category, p.Kind, p.BaseURL, p.IntrospectPath, p.ThirdType,
 		p.TenantID, p.TimeoutMS, boolToInt(p.Enabled), p.ExtraJSON, nowString())
 	if err != nil {
 		return Portal{}, fmt.Errorf("创建配置失败: %w", err)
@@ -168,10 +212,10 @@ func UpdatePortal(name string, input PortalInput) (Portal, error) {
 	defer db.Close()
 
 	result, err := db.Exec(`UPDATE portals SET
-		display_name = ?, kind = ?, base_url = ?, introspect_path = ?, third_type = ?, tenant_id = ?,
+		display_name = ?, category = ?, kind = ?, base_url = ?, introspect_path = ?, third_type = ?, tenant_id = ?,
 		timeout_ms = ?, enabled = ?, extra_json = ?, updated_at = ?
 		WHERE name = ?`,
-		p.DisplayName, p.Kind, p.BaseURL, p.IntrospectPath, p.ThirdType, p.TenantID,
+		p.DisplayName, p.Category, p.Kind, p.BaseURL, p.IntrospectPath, p.ThirdType, p.TenantID,
 		p.TimeoutMS, boolToInt(p.Enabled), p.ExtraJSON, nowString(), name)
 	if err != nil {
 		return Portal{}, fmt.Errorf("更新配置失败: %w", err)
@@ -227,6 +271,7 @@ func portalFromInput(input PortalInput, fixedName string) (Portal, error) {
 	p := Portal{
 		Name:           name,
 		DisplayName:    strings.TrimSpace(input.DisplayName),
+		Category:       strings.TrimSpace(input.Category),
 		Enabled:        input.Enabled,
 		Kind:           strings.TrimSpace(input.Kind),
 		BaseURL:        strings.TrimSpace(input.BaseURL),
