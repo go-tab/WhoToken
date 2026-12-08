@@ -217,6 +217,7 @@ make package:mac      # darwin/arm64，本机验证
 make package:linux-arm64   # linux/arm64（需 SQLITE3_BIN 指定 sqlite3）
 make package:win      # windows/amd64
 PACKAGE_ENV=test make package:linux   # 换环境文件（whotoken.test.conf）
+make package:localDevMac   # 本机开发测试档：端口 19009/19090，固定 darwin/arm64
 # 产物：dist/output/whotoken-<version>-<env>-<os>-<arch>.tar.gz
 ```
 
@@ -233,7 +234,8 @@ whotoken/
 ├── config/portals.d/      # 门户实例配置样例
 ├── data/whotoken.db       # 可选：打包时的 SQLite 快照（含自定义实例）
 ├── logs/                  # server/access/error/debug 日志目录
-├── start.sh
+├── start.sh               # 前台启动（exec 二进制）
+├── sbin/server.sh         # 后台启停：start / stop / restart / status
 └── LICENSE
 ```
 
@@ -243,7 +245,12 @@ whotoken/
 tar -xzf dist/output/whotoken-<version>-prod-linux-amd64.tar.gz
 cd whotoken
 vi whotoken.conf         # 改监听地址、数据路径、日志路径
-./start.sh               # 或 ./bin/whotokend（自动读 ./whotoken.conf）
+./start.sh               # 前台运行，Ctrl-C 停止
+# 或后台运行：
+./sbin/server.sh start
+./sbin/server.sh status
+./sbin/server.sh restart
+./sbin/server.sh stop
 curl -s http://127.0.0.1:9009/whotoken/healthz
 ```
 

@@ -9,7 +9,9 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 PACKAGE_ENV ?= prod
 PACKAGE_GOOS ?= linux
 PACKAGE_GOARCH ?= amd64
-PACKAGE_PLATFORM := $(PACKAGE_GOOS)-$(PACKAGE_GOARCH)
+# 递归展开：环境档案（include 在下方）可以覆盖 PACKAGE_GOOS/PACKAGE_GOARCH，
+# 平台串必须在使用时求值，否则会停留在默认 linux/amd64。
+PACKAGE_PLATFORM = $(PACKAGE_GOOS)-$(PACKAGE_GOARCH)
 APP_FILE = $(APP)$(if $(filter windows,$(PACKAGE_GOOS)),.exe,)
 DIST_DIR := dist
 OUTPUT_DIR := $(DIST_DIR)/output
@@ -57,7 +59,7 @@ PACKAGE_DB ?= $(WHOTOKEN_DB)
 export WHOTOKEN_ENV WHOTOKEN_HOST WHOTOKEN_PORT WHOTOKEN_WEB_PORT WHOTOKEN_LISTEN WHOTOKEN_CONFIG WHOTOKEN_DB WHOTOKEN_DEBUG
 
 .PHONY: all env air dev build build-web package package-env run test check tidy clean \
-        package\:linux package\:mac package\:linux-arm64 package\:win
+        package\:linux package\:mac package\:linux-arm64 package\:win package\:localDevMac
 
 all: check build
 
@@ -100,10 +102,14 @@ package\:prod: PACKAGE_ENV=prod
 package\:prod: package-env
 package\:test: PACKAGE_ENV=test
 package\:test: package-env
+# 本机开发测试档：端口来自 whotoken.localDevMac.conf；平台按本机 Mac 固定 darwin/arm64。
+package\:localDevMac:
+	$(MAKE) package PACKAGE_ENV=localDevMac PACKAGE_GOOS=darwin PACKAGE_GOARCH=arm64
 
 # 按目标平台打包（环境仍由 PACKAGE_ENV 决定，默认 prod）：
 #   make package:linux        linux/amd64，发布到服务器
 #   make package:mac          darwin/arm64，本机验证
+#   make package:localDevMac  本机开发测试档（端口 19009，darwin/arm64）
 #   make package:linux-arm64  linux/arm64（无官方 sqlite3 工具包，需 SQLITE3_BIN=...）
 #   make package:win          windows/amd64
 # 其它组合直接覆盖变量：make package PACKAGE_GOOS=<os> PACKAGE_GOARCH=<arch>
@@ -188,8 +194,10 @@ package-env: build-web
 	  'WHOTOKEN_DEBUG=0' \
 	  > $(PACKAGE_DIR)/whotoken.conf
 	cp scripts/start.sh $(PACKAGE_DIR)/start.sh
+	mkdir -p $(PACKAGE_DIR)/sbin
+	cp sbin/server.sh $(PACKAGE_DIR)/sbin/server.sh
 	cp LICENSE $(PACKAGE_DIR)/LICENSE
-	chmod +x $(PACKAGE_DIR)/bin/$(APP_FILE) $(PACKAGE_DIR)/start.sh
+	chmod +x $(PACKAGE_DIR)/bin/$(APP_FILE) $(PACKAGE_DIR)/start.sh $(PACKAGE_DIR)/sbin/server.sh
 	@if [ -f "$(PACKAGE_DIR)/bin/sqlite3" ]; then chmod +x "$(PACKAGE_DIR)/bin/sqlite3"; fi
 	find $(PACKAGE_DIR) -name '._*' -delete
 	find $(PACKAGE_DIR) -name '.DS_Store' -delete
