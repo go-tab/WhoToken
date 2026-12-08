@@ -10,11 +10,18 @@ PACKAGE_ENV ?= prod
 PACKAGE_GOOS ?= linux
 PACKAGE_GOARCH ?= amd64
 PACKAGE_PLATFORM := $(PACKAGE_GOOS)-$(PACKAGE_GOARCH)
+APP_FILE = $(APP)$(if $(filter windows,$(PACKAGE_GOOS)),.exe,)
 DIST_DIR := dist
 OUTPUT_DIR := $(DIST_DIR)/output
 PACKAGE_DIR := $(DIST_DIR)/package/whotoken
 PACKAGE_NAME = whotoken-$(VERSION)-$(PACKAGE_ENV)-$(PACKAGE_PLATFORM)
 PACKAGE_ARCHIVE = $(OUTPUT_DIR)/$(PACKAGE_NAME).tar.gz
+# 随包交付 sqlite3 命令行的官方预编译产物（public domain），便于目标机查看/备份 data/whotoken.db。
+# 按目标平台从 sqlite.org 下载工具包，缓存到 dist/.cache/sqlite3/；无官方工具包的平台用 SQLITE3_BIN 自带。
+SQLITE3_VERSION ?= 3510000
+SQLITE3_TOOLS_YEAR ?= 2025
+SQLITE3_CACHE_DIR := $(DIST_DIR)/.cache/sqlite3
+SQLITE3_BIN ?=
 # 递归展开：package/package:<env> 的目标级 PACKAGE_ENV 在 recipe 执行时才生效。
 PACKAGE_ENV_FILE = config/environments/whotoken.$(PACKAGE_ENV).conf
 
@@ -49,7 +56,8 @@ WHOTOKEN_DB := $(abspath $(WHOTOKEN_DB))
 PACKAGE_DB ?= $(WHOTOKEN_DB)
 export WHOTOKEN_ENV WHOTOKEN_HOST WHOTOKEN_PORT WHOTOKEN_WEB_PORT WHOTOKEN_LISTEN WHOTOKEN_CONFIG WHOTOKEN_DB WHOTOKEN_DEBUG
 
-.PHONY: all env air dev build build-web package package-env run test check tidy clean
+.PHONY: all env air dev build build-web package package-env run test check tidy clean \
+        package\:linux package\:mac package\:linux-arm64 package\:win
 
 all: check build
 
@@ -93,12 +101,61 @@ package\:prod: package-env
 package\:test: PACKAGE_ENV=test
 package\:test: package-env
 
+# 按目标平台打包（环境仍由 PACKAGE_ENV 决定，默认 prod）：
+#   make package:linux        linux/amd64，发布到服务器
+#   make package:mac          darwin/arm64，本机验证
+#   make package:linux-arm64  linux/arm64（无官方 sqlite3 工具包，需 SQLITE3_BIN=...）
+#   make package:win          windows/amd64
+# 其它组合直接覆盖变量：make package PACKAGE_GOOS=<os> PACKAGE_GOARCH=<arch>
+# 用递归 make 传参，保证 PACKAGE_PLATFORM / 归档名按新平台重新展开。
+package\:linux:
+	$(MAKE) package PACKAGE_GOOS=linux PACKAGE_GOARCH=amd64
+package\:mac:
+	$(MAKE) package PACKAGE_GOOS=darwin PACKAGE_GOARCH=arm64
+package\:linux-arm64:
+	$(MAKE) package PACKAGE_GOOS=linux PACKAGE_GOARCH=arm64
+package\:win:
+	$(MAKE) package PACKAGE_GOOS=windows PACKAGE_GOARCH=amd64
+
 package-env: build-web
 	@test -f $(PACKAGE_ENV_FILE) || { echo "环境文件不存在: $(PACKAGE_ENV_FILE)"; exit 1; }
 	@echo "[package] env=$(PACKAGE_ENV) platform=$(PACKAGE_PLATFORM) -> $(PACKAGE_ARCHIVE)"
 	rm -rf $(PACKAGE_DIR)
 	mkdir -p $(PACKAGE_DIR)/bin $(PACKAGE_DIR)/web $(PACKAGE_DIR)/config/portals.d $(PACKAGE_DIR)/data $(PACKAGE_DIR)/logs $(OUTPUT_DIR)
-	GOOS=$(PACKAGE_GOOS) GOARCH=$(PACKAGE_GOARCH) CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o $(PACKAGE_DIR)/bin/$(APP) ./backend/cmd/whotokend
+	GOOS=$(PACKAGE_GOOS) GOARCH=$(PACKAGE_GOARCH) CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o $(PACKAGE_DIR)/bin/$(APP_FILE) ./backend/cmd/whotokend
+	@set -e; \
+	bin_dir="$(PACKAGE_DIR)/bin"; \
+	sqlite_name=$$( [ "$(PACKAGE_GOOS)" = "windows" ] && echo sqlite3.exe || echo sqlite3 ); \
+	if [ -n "$(SQLITE3_BIN)" ]; then \
+		cp "$(SQLITE3_BIN)" "$$bin_dir/$$sqlite_name"; \
+		echo "[package] sqlite3 使用指定二进制：$(SQLITE3_BIN)"; \
+	else \
+		case "$(PACKAGE_GOOS)/$(PACKAGE_GOARCH)" in \
+			linux/amd64) tools=sqlite-tools-linux-x64-$(SQLITE3_VERSION);; \
+			darwin/arm64) tools=sqlite-tools-osx-arm64-$(SQLITE3_VERSION);; \
+			darwin/amd64) tools=sqlite-tools-osx-x64-$(SQLITE3_VERSION);; \
+			windows/amd64) tools=sqlite-tools-win-x64-$(SQLITE3_VERSION);; \
+			*) tools=;; \
+		esac; \
+		if [ -z "$$tools" ]; then \
+			echo "[package] 警告：$(PACKAGE_PLATFORM) 没有官方 sqlite3 工具包，请用 SQLITE3_BIN=/path/to/sqlite3 自带" >&2; \
+		else \
+			zip="$(SQLITE3_CACHE_DIR)/$$tools.zip"; \
+			out_dir="$(SQLITE3_CACHE_DIR)/$$tools"; \
+			mkdir -p "$(SQLITE3_CACHE_DIR)"; \
+			if [ ! -f "$$zip" ]; then \
+				echo "[package] 下载 sqlite3 工具包：https://www.sqlite.org/$(SQLITE3_TOOLS_YEAR)/$$tools.zip"; \
+				curl -fsSL -o "$$zip" "https://www.sqlite.org/$(SQLITE3_TOOLS_YEAR)/$$tools.zip"; \
+			fi; \
+			rm -rf "$$out_dir"; \
+			mkdir -p "$$out_dir"; \
+			unzip -q -o "$$zip" -d "$$out_dir"; \
+			src=$$(find "$$out_dir" -maxdepth 1 -type f -name "$$sqlite_name" | head -n1); \
+			[ -n "$$src" ] || { echo "[package] sqlite3 解包失败：$$zip" >&2; exit 1; }; \
+			cp "$$src" "$$bin_dir/$$sqlite_name"; \
+			echo "[package] sqlite3 取自官方工具包：$$tools"; \
+		fi; \
+	fi
 	cp -R $(FRONTEND_DIR)/dist/. $(PACKAGE_DIR)/web/
 	cp $(BACKEND_DIR)/config/portals.d/example.yaml $(PACKAGE_DIR)/config/portals.d/
 	@if [ -f "$(PACKAGE_DB)" ]; then \
@@ -132,7 +189,8 @@ package-env: build-web
 	  > $(PACKAGE_DIR)/whotoken.conf
 	cp scripts/start.sh $(PACKAGE_DIR)/start.sh
 	cp LICENSE $(PACKAGE_DIR)/LICENSE
-	chmod +x $(PACKAGE_DIR)/bin/$(APP) $(PACKAGE_DIR)/start.sh
+	chmod +x $(PACKAGE_DIR)/bin/$(APP_FILE) $(PACKAGE_DIR)/start.sh
+	@if [ -f "$(PACKAGE_DIR)/bin/sqlite3" ]; then chmod +x "$(PACKAGE_DIR)/bin/sqlite3"; fi
 	find $(PACKAGE_DIR) -name '._*' -delete
 	find $(PACKAGE_DIR) -name '.DS_Store' -delete
 	TAR_NO_MAC_FLAGS=""; tar --version 2>/dev/null | head -1 | grep -qi bsdtar && TAR_NO_MAC_FLAGS="--no-xattrs --no-mac-metadata"; \

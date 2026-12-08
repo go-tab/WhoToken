@@ -5,7 +5,7 @@
 
 模块路径：`github.com/go-tab/whotoken` · 仓库：`github.com/go-tab/WhoToken` · 许可证：GPL-3.0（与 go-tab 一致）
 
-当前工作区代码是**内部工具模式**，尚未打新 tag。已发布的 `v0.1.1` 仍带自身 Bearer 鉴权；本目录下的改动落地并发布后才以本文为准。
+当前发布版本 `v0.1.2` 为**内部工具模式**（不启用自身鉴权），契约以本文与 [`docs/contract.md`](docs/contract.md) 为准；旧的 `v0.1.1` 仍带自身 Bearer 鉴权。
 
 ## 它解决什么问题
 
@@ -209,19 +209,25 @@ WHOTOKEN_DB=$(pwd)/backend/data/whotoken.db \
 curl -s http://127.0.0.1:9009/whotoken/healthz
 ```
 
-部署包（默认 prod、linux/amd64、CGO=0）：
+部署包按目标平台打包（默认环境 prod、CGO=0，包内附带 sqlite3 命令行）：
 
 ```bash
-make package          # 等价 make package:prod
-make package:test     # 用 config/environments/whotoken.test.conf 生成
-# 产物：dist/output/whotoken-<version>-prod-linux-amd64.tar.gz
+make package:linux    # linux/amd64，发布到服务器
+make package:mac      # darwin/arm64，本机验证
+make package:linux-arm64   # linux/arm64（需 SQLITE3_BIN 指定 sqlite3）
+make package:win      # windows/amd64
+PACKAGE_ENV=test make package:linux   # 换环境文件（whotoken.test.conf）
+# 产物：dist/output/whotoken-<version>-<env>-<os>-<arch>.tar.gz
 ```
+
+其它平台用 `make package PACKAGE_GOOS=<os> PACKAGE_GOARCH=<arch>`；无官方 sqlite3 工具包的平台加 `SQLITE3_BIN=/path/to/sqlite3`。
 
 包内结构（一个二进制 + 一个配置文件）：
 
 ```text
 whotoken/
-├── bin/whotokend          # linux/amd64，静态、无 cgo
+├── bin/whotokend          # 目标平台二进制，静态、无 cgo
+├── bin/sqlite3            # 官方 sqlite3 命令行（按目标平台自动下载）
 ├── whotoken.conf          # 唯一配置文件
 ├── web/                   # 前端静态页（也可由二进制内嵌）
 ├── config/portals.d/      # 门户实例配置样例

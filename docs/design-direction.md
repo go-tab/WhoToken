@@ -1,7 +1,7 @@
 # WhoToken 设计方向
 
 > 本文记录工具化阶段的方向。WhoToken 侧阶段一已落地，当前契约以 [`contract.md`](contract.md) 为准。
-> go-table1 的页面变量注入另行推进；新版本尚未 push/tag。
+> `v0.1.2` 已发布；go-table1 的页面变量注入另行推进。
 
 ## 1. 定位
 
@@ -212,4 +212,4 @@ WhoToken 侧落地后已同步更新：
 - `README.md`
 - `client` 类型（新增来源与配置字段；`Token` 仅保留兼容）
 
-新版本尚未 push/tag。go-table1 侧接入与页面变量注入是下一步工作。
+`v0.1.2` 已发布。go-table1 侧接入与页面变量注入是下一步工作。
