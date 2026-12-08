@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from './api';
+import { isPortalUntested, sortPortalsForNav } from './portalMeta';
 import type { ConfigSource, PortalDraft, PortalView } from './types';
 
 interface PortalsData { portals: PortalView[] }
@@ -57,6 +58,7 @@ export default function PortalListPage({ onOpen, onPortalsChanged }: Props) {
   // 默认（YAML）实例只读：编辑时改用 POST 写一条自定义配置，同名即覆盖默认，改名即另存新实例。
   const [draftSource, setDraftSource] = useState<ConfigSource | null>(null);
   const [saving, setSaving] = useState(false);
+  const orderedPortals = useMemo(() => sortPortalsForNav(portals), [portals]);
 
   const loadPortals = useCallback(async () => {
     setStatus('载入中…');
@@ -165,10 +167,16 @@ export default function PortalListPage({ onOpen, onPortalsChanged }: Props) {
                 </tr>
               </thead>
               <tbody>
-                {portals.map((portal) => (
-                  <tr key={portal.name}>
+                {orderedPortals.map((portal) => (
+                  <tr key={portal.name} className={isPortalUntested(portal.name) ? 'is-untested' : ''}>
                     <td>
-                      <button type="button" className="link-button" onClick={() => onOpen(portal.name)}>
+                      <button
+                        type="button"
+                        className="link-button"
+                        disabled={isPortalUntested(portal.name)}
+                        title={isPortalUntested(portal.name) ? '未联调，暂不可进入；可先编辑配置' : portal.name}
+                        onClick={() => onOpen(portal.name)}
+                      >
                         {portal.name}
                       </button>
                       <div className="subtext">{portal.display_name || '—'}</div>
@@ -183,7 +191,14 @@ export default function PortalListPage({ onOpen, onPortalsChanged }: Props) {
                     <td className="address" title={portal.base_url}>{portal.base_url || '—'}</td>
                     <td>
                       <div className="row-actions">
-                        <button type="button" onClick={() => onOpen(portal.name)}>进入详情</button>
+                        <button
+                          type="button"
+                          disabled={isPortalUntested(portal.name)}
+                          title={isPortalUntested(portal.name) ? '未联调，暂不可进入' : undefined}
+                          onClick={() => onOpen(portal.name)}
+                        >
+                          进入详情
+                        </button>
                         <button
                           type="button"
                           onClick={() => {

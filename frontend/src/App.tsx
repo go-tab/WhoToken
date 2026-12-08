@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from './api';
 import PortalAPIsPage from './PortalAPIsPage';
 import PortalDebugPage from './PortalDebugPage';
 import PortalDetailPage from './PortalDetailPage';
 import PortalListPage from './PortalListPage';
+import { isPortalUntested, sortPortalsForNav } from './portalMeta';
 import type { PortalSection, PortalView } from './types';
 import './styles.css';
 
@@ -103,9 +104,13 @@ function GlobalNav({ route, portals, onOpen }: {
                 <button
                   key={portal.name}
                   type="button"
-                  title={portal.name}
-                  className={`nav-item ${portal.name === activeName ? 'active' : ''}`}
-                  onClick={() => { if (portal.name !== activeName) onOpen(portal.name); }}
+                  title={isPortalUntested(portal.name) ? `${portal.name}（未测试，暂不可进入）` : portal.name}
+                  disabled={isPortalUntested(portal.name)}
+                  className={`nav-item ${portal.name === activeName ? 'active' : ''} ${isPortalUntested(portal.name) ? 'is-untested' : ''}`}
+                  onClick={() => {
+                    if (isPortalUntested(portal.name)) return;
+                    if (portal.name !== activeName) onOpen(portal.name);
+                  }}
                 >
                   <span className="nav-item-main">
                     <span className="nav-item-name">{portal.display_name || portal.name}</span>
@@ -196,14 +201,20 @@ export default function App() {
       : 'WhoToken · 调试台';
   }, [route]);
 
-  const onOpen = (name: string) => go(portalPath(name, 'instance'));
+  const orderedPortals = useMemo(() => sortPortalsForNav(portals), [portals]);
+
+  const onOpen = (name: string) => {
+    // 未测试实例只保留清单里的编辑入口，不允许从导航/清单直接进入详情。
+    if (isPortalUntested(name)) return;
+    go(portalPath(name, 'instance'));
+  };
   const onGoSection = useCallback((section: PortalSection, query?: Record<string, string>) => {
     if (route.page === 'portal') go(portalPath(route.name, section, query));
   }, [route]);
 
   return (
     <div className="shell">
-      <GlobalNav route={route} portals={portals} onOpen={onOpen} />
+      <GlobalNav route={route} portals={orderedPortals} onOpen={onOpen} />
       <main className="shell-content">
         {route.page === 'portal' ? (
           <>
@@ -214,16 +225,17 @@ export default function App() {
             />
             {route.section === 'instance' && (
               <PortalDetailPage
+                key={route.name}
                 portalName={route.name}
                 onPortalRenamed={(name) => go(portalPath(name, 'instance'))}
                 onGoSection={onGoSection}
               />
             )}
             {route.section === 'apis' && (
-              <PortalAPIsPage portalName={route.name} onGoSection={onGoSection} />
+              <PortalAPIsPage key={route.name} portalName={route.name} onGoSection={onGoSection} />
             )}
             {route.section === 'debug' && (
-              <PortalDebugPage portalName={route.name} onGoSection={onGoSection} />
+              <PortalDebugPage key={route.name} portalName={route.name} onGoSection={onGoSection} />
             )}
           </>
         ) : (
