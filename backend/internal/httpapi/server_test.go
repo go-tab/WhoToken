@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-tab/whotoken/backend/internal/auth"
 	"github.com/go-tab/whotoken/backend/internal/logging"
 	"github.com/go-tab/whotoken/backend/internal/portal"
 )
@@ -21,13 +22,32 @@ func setupAPIEnv(t *testing.T) {
 	t.Setenv("WHOTOKEN_DB", filepath.Join(t.TempDir(), "whotoken.db"))
 }
 
+// withAdminCookie 用默认管理员登录，给测试请求补上会话 cookie。
+func withAdminCookie(t *testing.T, handler http.Handler) http.Handler {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/whotoken/v1/auth/login", strings.NewReader(`{"username":"admin","password":"admin9986"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("默认管理员登录失败: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	cookies := rec.Result().Cookies()
+	if len(cookies) == 0 {
+		t.Fatal("登录响应缺少会话 cookie")
+	}
+	cookie := cookies[0]
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.AddCookie(cookie)
+		handler.ServeHTTP(w, r)
+	})
+}
+
 func TestNewServesWebDir(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<h1>whotoken web</h1>"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	handler := New(nil, dir)
+	handler := withAdminCookie(t, New(nil, dir))
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/whotoken/", nil))
@@ -62,13 +82,130 @@ func TestNewServesWebDir(t *testing.T) {
 	}
 }
 
+func writeTestWebDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<h1>whotoken web</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+type sessionEnvelope struct {
+	Code int `json:"code"`
+	Data struct {
+		Authenticated    bool   `json:"authenticated"`
+		Username         string `json:"username"`
+		WebLoginRequired bool   `json:"web_login_required"`
+	} `json:"data"`
+}
+
+func sessionCookieFrom(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Name == auth.SessionCookie {
+			return cookie
+		}
+	}
+	return nil
+}
+
+// 两种模式下服务端行为一致：未登录访问 Web 都跳登录页，绝不静默种 cookie。
+// 差异只体现在 session 的 web_login_required：前端据此决定是否预填并自动提交。
+func TestWebAlwaysRedirectsToLoginPageWhenUnauthenticated(t *testing.T) {
+	for _, mode := range []string{"0", "1"} {
+		t.Run("mode="+mode, func(t *testing.T) {
+			setupAPIEnv(t)
+			t.Setenv("WHOTOKEN_WEB_LOGIN_REQUIRED", mode)
+			handler := New(nil, writeTestWebDir(t))
+
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/whotoken/", nil))
+			if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/whotoken/login" {
+				t.Fatalf("未登录首页应跳登录页: status=%d location=%q", rec.Code, rec.Header().Get("Location"))
+			}
+			if sessionCookieFrom(t, rec) != nil {
+				t.Fatal("服务端不应静默建立会话")
+			}
+
+			loginPage := httptest.NewRecorder()
+			handler.ServeHTTP(loginPage, httptest.NewRequest(http.MethodGet, "/whotoken/login", nil))
+			if loginPage.Code != http.StatusOK || !strings.Contains(loginPage.Body.String(), "whotoken web") {
+				t.Fatalf("登录页应免登录可达: status=%d body=%q", loginPage.Code, loginPage.Body.String())
+			}
+
+			sessionRec := httptest.NewRecorder()
+			handler.ServeHTTP(sessionRec, httptest.NewRequest(http.MethodGet, "/whotoken/v1/auth/session", nil))
+			var envelope sessionEnvelope
+			if err := json.Unmarshal(sessionRec.Body.Bytes(), &envelope); err != nil {
+				t.Fatalf("解析 session 失败: %v, body=%s", err, sessionRec.Body.String())
+			}
+			if envelope.Data.Authenticated {
+				t.Fatalf("未登录时 session 不应为 authenticated: %+v", envelope)
+			}
+			if want := mode == "1"; envelope.Data.WebLoginRequired != want {
+				t.Fatalf("web_login_required=%v, want %v: %+v", envelope.Data.WebLoginRequired, want, envelope)
+			}
+		})
+	}
+}
+
+// 裸 API 不因自动登录开关关闭而放行。
+func TestWebLoginSwitchDoesNotOpenAPIs(t *testing.T) {
+	setupAPIEnv(t)
+	t.Setenv("WHOTOKEN_WEB_LOGIN_REQUIRED", "0")
+	handler := New(nil, writeTestWebDir(t))
+
+	api := httptest.NewRecorder()
+	handler.ServeHTTP(api, httptest.NewRequest(http.MethodGet, "/whotoken/v1/users", nil))
+	if api.Code != http.StatusUnauthorized {
+		t.Fatalf("裸 API 调用应仍返回 401, got %d: %s", api.Code, api.Body.String())
+	}
+}
+
+// 默认账户改密后自动提交会失败，但用户可以手工接管；登录成功仍报告当前模式。
+func TestDefaultAdminPasswordChangeCanBeTakenOverManually(t *testing.T) {
+	setupAPIEnv(t)
+	t.Setenv("WHOTOKEN_WEB_LOGIN_REQUIRED", "0")
+	if _, err := auth.UpdateUser(auth.DefaultAdminUsername, auth.UpdateInput{Password: "changed9986"}); err != nil {
+		t.Fatalf("修改默认管理员密码: %v", err)
+	}
+	handler := New(nil, writeTestWebDir(t))
+
+	bad := doJSON(t, handler, http.MethodPost, "/whotoken/v1/auth/login", `{"username":"admin","password":"admin9986"}`, nil)
+	if bad.Code != http.StatusUnauthorized {
+		t.Fatalf("旧密码应登录失败: status=%d body=%s", bad.Code, bad.Body.String())
+	}
+
+	good := doJSON(t, handler, http.MethodPost, "/whotoken/v1/auth/login", `{"username":"admin","password":"changed9986"}`, nil)
+	if good.Code != http.StatusOK {
+		t.Fatalf("新密码应登录成功: status=%d body=%s", good.Code, good.Body.String())
+	}
+	cookie := sessionCookieFrom(t, good)
+	if cookie == nil {
+		t.Fatal("登录成功响应缺少会话 cookie")
+	}
+
+	sessionRec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/whotoken/v1/auth/session", nil)
+	req.AddCookie(cookie)
+	handler.ServeHTTP(sessionRec, req)
+	var envelope sessionEnvelope
+	if err := json.Unmarshal(sessionRec.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("解析 session 失败: %v", err)
+	}
+	if !envelope.Data.Authenticated || envelope.Data.WebLoginRequired {
+		t.Fatalf("手工接管后应登录成功且仍为自动模式: %+v", envelope)
+	}
+}
+
 func TestPortalAPIsEndpoints(t *testing.T) {
 	setupAPIEnv(t)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer upstream.Close()
-	handler := New(nil, "")
+	handler := withAdminCookie(t, New(nil, ""))
 
 	create := fmt.Sprintf(`{"name":"demo","display_name":"演示","category":"jeecgboot","enabled":true,"kind":"jeecg","base_url":%q,"introspect_path":"/x/{token}"}`, upstream.URL)
 	rec := httptest.NewRecorder()
@@ -176,7 +313,7 @@ func TestAggregateRunsInterfacesInOrder(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	handler := New(nil, "")
+	handler := withAdminCookie(t, New(nil, ""))
 
 	create := fmt.Sprintf(`{"name":"demo","display_name":"演示","category":"jeecgboot","enabled":true,"kind":"jeecg","base_url":%q,"introspect_path":"/i/{token}"}`, upstream.URL)
 	rec := httptest.NewRecorder()
@@ -320,7 +457,7 @@ func TestAggregatePrevAndIdentityOverride(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	handler := New(nil, "")
+	handler := withAdminCookie(t, New(nil, ""))
 
 	create := fmt.Sprintf(`{"name":"demo","display_name":"演示","enabled":true,"kind":"jeecg","base_url":%q,"introspect_path":"/i/{token}"}`, upstream.URL)
 	rec := httptest.NewRecorder()
@@ -409,9 +546,9 @@ func TestAggregatePrevAndIdentityOverride(t *testing.T) {
 	}
 }
 
-func TestPortalsAPIWithoutAuthAndCRUD(t *testing.T) {
+func TestPortalsAPIWithAdminAndCRUD(t *testing.T) {
 	setupAPIEnv(t)
-	handler := New(nil, "")
+	handler := withAdminCookie(t, New(nil, ""))
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/whotoken/v1/portals", nil))
@@ -469,7 +606,7 @@ func TestPortalsAPIWithoutAuthAndCRUD(t *testing.T) {
 // 脚本校验、模板套用与坏脚本拒绝。
 func TestScriptsValidateAndTemplate(t *testing.T) {
 	setupAPIEnv(t)
-	handler := New(nil, "")
+	handler := withAdminCookie(t, New(nil, ""))
 	create := `{"name":"demo","display_name":"演示","enabled":true,"kind":"jeecg","base_url":"http://127.0.0.1:8080/ctx","introspect_path":"/i/{token}"}`
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/whotoken/v1/portals", strings.NewReader(create)))
@@ -534,7 +671,7 @@ func TestDebugAPIRunsBothScripts(t *testing.T) {
 		_, _ = w.Write([]byte(`{"value":"from-custom"}`))
 	}))
 	defer upstream.Close()
-	handler := New(nil, "")
+	handler := withAdminCookie(t, New(nil, ""))
 
 	create := fmt.Sprintf(`{"name":"demo","display_name":"演示","enabled":true,"kind":"jeecg","base_url":%q,"introspect_path":"/i/{token}"}`, upstream.URL)
 	rec := httptest.NewRecorder()
@@ -578,7 +715,7 @@ func TestDebugAPIRunsBothScripts(t *testing.T) {
 // 旧的全局 plan 规则端点已彻底移除。
 func TestRuleEndpointsRemoved(t *testing.T) {
 	setupAPIEnv(t)
-	handler := New(nil, "")
+	handler := withAdminCookie(t, New(nil, ""))
 	for _, path := range []string{"/whotoken/v1/rules", "/whotoken/v1/rules/aggregate", "/whotoken/v1/aggregate/catalog"} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -606,7 +743,7 @@ func TestAPIReferenceAndActualInterface(t *testing.T) {
 		_, _ = w.Write([]byte(`{"from":"override"}`))
 	}))
 	defer overrideUpstream.Close()
-	handler := New(nil, "")
+	handler := withAdminCookie(t, New(nil, ""))
 
 	create := fmt.Sprintf(`{"name":"demo","display_name":"演示","enabled":true,"kind":"jeecg","base_url":%q,"introspect_path":"/i/{token}"}`, instanceUpstream.URL)
 	rec := httptest.NewRecorder()
@@ -707,7 +844,7 @@ func TestRequestIDAndDebugAccessLog(t *testing.T) {
 		restore := logging.SwapAccessWriter(&buf)
 		defer restore()
 
-		handler := New(nil, "")
+		handler := withAdminCookie(t, New(nil, ""))
 		req := httptest.NewRequest(http.MethodGet, "/whotoken/healthz", nil)
 		req.Header.Set(portal.RequestIDHeader, "abc-12345678")
 		rec := httptest.NewRecorder()
@@ -722,7 +859,7 @@ func TestRequestIDAndDebugAccessLog(t *testing.T) {
 
 	t.Run("非法 ID 换成生成值", func(t *testing.T) {
 		t.Setenv("WHOTOKEN_DEBUG", "1")
-		handler := New(nil, "")
+		handler := withAdminCookie(t, New(nil, ""))
 		req := httptest.NewRequest(http.MethodGet, "/whotoken/healthz", nil)
 		req.Header.Set(portal.RequestIDHeader, "bad")
 		rec := httptest.NewRecorder()
@@ -739,7 +876,7 @@ func TestRequestIDAndDebugAccessLog(t *testing.T) {
 		restore := logging.SwapAccessWriter(&buf)
 		defer restore()
 
-		handler := New(nil, "")
+		handler := withAdminCookie(t, New(nil, ""))
 		req := httptest.NewRequest(http.MethodGet, "/whotoken/healthz", nil)
 		req.Header.Set(portal.RequestIDHeader, "abc-12345678")
 		req.Header.Set(portal.GTabTraceIDHeader, "gtab-0123456789abcdef")
@@ -754,7 +891,7 @@ func TestRequestIDAndDebugAccessLog(t *testing.T) {
 	})
 
 	t.Run("非法会话 ID 被忽略", func(t *testing.T) {
-		handler := New(nil, "")
+		handler := withAdminCookie(t, New(nil, ""))
 		req := httptest.NewRequest(http.MethodGet, "/whotoken/healthz", nil)
 		req.Header.Set(portal.GTabTraceIDHeader, "bad id")
 		rec := httptest.NewRecorder()
@@ -770,7 +907,7 @@ func TestRequestIDAndDebugAccessLog(t *testing.T) {
 		restore := logging.SwapAccessWriter(&buf)
 		defer restore()
 
-		handler := New(nil, "")
+		handler := withAdminCookie(t, New(nil, ""))
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/whotoken/healthz", nil))
 		if strings.Contains(buf.String(), "event=http_access") {
@@ -801,7 +938,7 @@ func TestAggregateDebugChainAndUpstreamRequestID(t *testing.T) {
 	restoreDebug := logging.SwapDebugWriter(&buf)
 	defer restoreDebug()
 
-	handler := New(nil, "")
+	handler := withAdminCookie(t, New(nil, ""))
 	create := fmt.Sprintf(`{"name":"demo","display_name":"演示","enabled":true,"kind":"jeecg","base_url":%q,"introspect_path":"/i/{token}"}`, upstream.URL)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/whotoken/v1/portals", strings.NewReader(create)))

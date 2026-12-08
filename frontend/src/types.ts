@@ -136,3 +136,22 @@ export interface Envelope<T> {
   message: string;
   data: T;
 }
+
+// 权限模式：admin 可管理账户，user 只使用调试台。
+export type UserRole = 'admin' | 'user';
+
+export interface SessionView {
+  authenticated: boolean;
+  username?: string;
+  role?: UserRole;
+  /** true=必须浏览器登录；false=登录页自动填入并提交 admin/admin9986 */
+  web_login_required: boolean;
+}
+
+export interface UserView {
+  username: string;
+  role: UserRole;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}

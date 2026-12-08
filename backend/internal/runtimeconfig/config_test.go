@@ -22,6 +22,7 @@ func clearConfigEnv(t *testing.T) {
 		"WHOTOKEN_ERROR_LOG",
 		"WHOTOKEN_DEBUG_LOG",
 		"WHOTOKEN_DEBUG",
+		"WHOTOKEN_WEB_LOGIN_REQUIRED",
 	} {
 		t.Setenv(key, "")
 	}
@@ -37,6 +38,7 @@ WHOTOKEN_CONFIG=./config/portals.d
 WHOTOKEN_DB=./data/whotoken.db
 WHOTOKEN_LOG_DIR=./logs
 WHOTOKEN_DEBUG=1
+WHOTOKEN_WEB_LOGIN_REQUIRED=1
 `
 	if err := os.WriteFile(conf, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
@@ -72,6 +74,9 @@ WHOTOKEN_DEBUG=1
 	}
 	if !cfg.Debug {
 		t.Fatal("Debug 应为 true")
+	}
+	if !cfg.WebLoginRequired {
+		t.Fatal("WebLoginRequired 应为 true")
 	}
 }
 

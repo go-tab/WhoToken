@@ -47,16 +47,17 @@ $(error 环境文件 $(ENV_FILE) 缺少 WHOTOKEN_WEB_PORT)
 endif
 
 WHOTOKEN_LISTEN ?= $(WHOTOKEN_HOST):$(WHOTOKEN_PORT)
-# 本地开发默认值。WhoToken 当前是内部工具，不启用自身鉴权。
+# 本地开发默认值。调试台 Web 是否强制登录由 WHOTOKEN_WEB_LOGIN_REQUIRED 决定，默认自动登录。
 WHOTOKEN_CONFIG ?= $(CURDIR)/backend/config/portals.d
 WHOTOKEN_DB ?= $(CURDIR)/backend/data/whotoken.db
 # 结构化访问日志与成功链路日志默认关闭，命令行 WHOTOKEN_DEBUG=1 临时打开。
 WHOTOKEN_DEBUG ?= 0
+WHOTOKEN_WEB_LOGIN_REQUIRED ?= 0
 WHOTOKEN_CONFIG := $(abspath $(WHOTOKEN_CONFIG))
 WHOTOKEN_DB := $(abspath $(WHOTOKEN_DB))
 # 打包时附带的数据快照；默认取当前开发库，可用 PACKAGE_DB=... 指定其它库。
 PACKAGE_DB ?= $(WHOTOKEN_DB)
-export WHOTOKEN_ENV WHOTOKEN_HOST WHOTOKEN_PORT WHOTOKEN_WEB_PORT WHOTOKEN_LISTEN WHOTOKEN_CONFIG WHOTOKEN_DB WHOTOKEN_DEBUG
+export WHOTOKEN_ENV WHOTOKEN_HOST WHOTOKEN_PORT WHOTOKEN_WEB_PORT WHOTOKEN_LISTEN WHOTOKEN_CONFIG WHOTOKEN_DB WHOTOKEN_DEBUG WHOTOKEN_WEB_LOGIN_REQUIRED
 
 .PHONY: all env air dev build build-web package package-env run test check tidy clean \
         package\:linux package\:mac package\:linux-arm64 package\:win package\:localDevMac
@@ -192,6 +193,7 @@ package-env: build-web
 	  'WHOTOKEN_ERROR_LOG=./logs/error.log' \
 	  'WHOTOKEN_DEBUG_LOG=./logs/debug.log' \
 	  'WHOTOKEN_DEBUG=0' \
+	  "WHOTOKEN_WEB_LOGIN_REQUIRED=$${WHOTOKEN_WEB_LOGIN_REQUIRED:-0}" \
 	  > $(PACKAGE_DIR)/whotoken.conf
 	cp scripts/start.sh $(PACKAGE_DIR)/start.sh
 	mkdir -p $(PACKAGE_DIR)/sbin

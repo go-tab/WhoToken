@@ -4,13 +4,15 @@ import PortalAPIsPage from './PortalAPIsPage';
 import PortalDebugPage from './PortalDebugPage';
 import PortalDetailPage from './PortalDetailPage';
 import PortalListPage from './PortalListPage';
+import LoginPage from './LoginPage';
+import UsersPage from './UsersPage';
 import { isPortalUntested, sortPortalsForNav } from './portalMeta';
-import type { PortalSection, PortalView } from './types';
+import type { PortalSection, PortalView, SessionView } from './types';
 import './styles.css';
 
 const BASE = '/whotoken/';
 
-type Route = { page: 'list' } | { page: 'portal'; name: string; section: PortalSection };
+type Route = { page: 'list' } | { page: 'users' } | { page: 'portal'; name: string; section: PortalSection };
 
 interface PortalsData { portals: PortalView[] }
 
@@ -31,6 +33,7 @@ function readRoute(): Route {
   const path = window.location.pathname;
   if (!path.startsWith(BASE)) return { page: 'list' };
   const rest = path.slice(BASE.length).replace(/\/+$/, '');
+  if (rest === 'users') return { page: 'users' };
   if (!rest.startsWith('portals/')) return { page: 'list' };
   const parts = rest.slice('portals/'.length).split('/');
   if (!parts[0]) return { page: 'list' };
@@ -73,10 +76,13 @@ function BrandLogo() {
 }
 
 // 项目级左侧导航常驻：清单与各实例入口随时可达，页面内不必各自做返回。
-function GlobalNav({ route, portals, onOpen }: {
+function GlobalNav({ route, portals, isAdmin, webLoginRequired, onOpen, onLogout }: {
   route: Route;
   portals: PortalView[];
+  isAdmin: boolean;
+  webLoginRequired: boolean;
   onOpen: (name: string) => void;
+  onLogout: () => void;
 }) {
   const activeName = route.page === 'portal' ? route.name : '';
   return (
@@ -95,6 +101,15 @@ function GlobalNav({ route, portals, onOpen }: {
           >
             配置清单
           </button>
+          {isAdmin && (
+            <button
+              type="button"
+              className={`nav-item ${route.page === 'users' ? 'active' : ''}`}
+              onClick={() => go(`${BASE}users`)}
+            >
+              用户管理
+            </button>
+          )}
         </div>
         <div className="nav-section">
           <span className="nav-label">实例 · {portals.length}</span>
@@ -125,7 +140,14 @@ function GlobalNav({ route, portals, onOpen }: {
           )}
         </div>
       </nav>
-      <p className="nav-foot">点击任意实例直达实例配置页，页面顶部可切换另外两个页面。</p>
+      <div className="nav-foot">
+        <p>点击任意实例直达实例配置页，页面顶部可切换另外两个页面。</p>
+        {webLoginRequired ? (
+          <button type="button" className="nav-logout" onClick={onLogout}>退出登录</button>
+        ) : (
+          <p>当前为自动登录模式：每次进入都经登录页自动提交默认账户。</p>
+        )}
+      </div>
     </aside>
   );
 }
@@ -164,15 +186,30 @@ function PortalTabs({ name, section, onSwitch }: {
 export default function App() {
   const [route, setRoute] = useState<Route>(readRoute);
   const [portals, setPortals] = useState<PortalView[]>([]);
+  const [session, setSession] = useState<SessionView | null>(null);
+
+  const refreshSession = useCallback(async () => {
+    try {
+      const data = await api<SessionView>('/whotoken/v1/auth/session');
+      setSession(data);
+    } catch {
+      setSession({ authenticated: false, web_login_required: true });
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSession();
+  }, [refreshSession]);
 
   const reloadPortals = useCallback(async () => {
+    if (!session?.authenticated) return;
     try {
       const data = await api<PortalsData>('/whotoken/v1/portals');
       setPortals(data.portals);
     } catch {
       // 后端未就绪时导航仍可用，只是不列实例，不阻塞页面。
     }
-  }, []);
+  }, [session?.authenticated]);
 
   useEffect(() => {
     void reloadPortals();
@@ -198,7 +235,9 @@ export default function App() {
   useEffect(() => {
     document.title = route.page === 'portal'
       ? `WhoToken · ${route.name} · ${SECTION_LABEL[route.section]}`
-      : 'WhoToken · 调试台';
+      : route.page === 'users'
+        ? 'WhoToken · 用户管理'
+        : 'WhoToken · 调试台';
   }, [route]);
 
   const orderedPortals = useMemo(() => sortPortalsForNav(portals), [portals]);
@@ -212,9 +251,42 @@ export default function App() {
     if (route.page === 'portal') go(portalPath(route.name, section, query));
   }, [route]);
 
+  if (session === null) {
+    return <div className="login-screen"><p>载入中…</p></div>;
+  }
+
+  if (!session.authenticated) {
+    return (
+      <LoginPage
+        webLoginRequired={session.web_login_required}
+        onSuccess={(next) => {
+          setSession(next);
+          if (window.location.pathname.replace(/\/+$/, '') === '/whotoken/login') go(BASE);
+        }}
+      />
+    );
+  }
+
+  const logout = () => {
+    void api('/whotoken/v1/auth/logout', { method: 'POST' })
+      .catch(() => undefined)
+      .finally(() => {
+        setPortals([]);
+        setSession({ authenticated: false, web_login_required: session.web_login_required });
+        go(BASE);
+      });
+  };
+
   return (
     <div className="shell">
-      <GlobalNav route={route} portals={orderedPortals} onOpen={onOpen} />
+      <GlobalNav
+        route={route}
+        portals={orderedPortals}
+        isAdmin={session.role === 'admin'}
+        webLoginRequired={session.web_login_required}
+        onOpen={onOpen}
+        onLogout={logout}
+      />
       <main className="shell-content">
         {route.page === 'portal' ? (
           <>
@@ -238,6 +310,8 @@ export default function App() {
               <PortalDebugPage key={route.name} portalName={route.name} onGoSection={onGoSection} />
             )}
           </>
+        ) : route.page === 'users' ? (
+          <UsersPage />
         ) : (
           <PortalListPage onOpen={onOpen} onPortalsChanged={() => void reloadPortals()} />
         )}

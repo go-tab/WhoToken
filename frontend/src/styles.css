@@ -285,7 +285,7 @@ tr.is-untested:hover { background: transparent; }
     flex-basis: auto; border-right: none; border-bottom: 1px solid #e5e6eb; padding: 12px;
   }
   .nav-sections { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
-  .nav-foot { display: none; }
+  .nav-foot p { display: none; }
   .shell-content { padding: 16px; }
 }
 
@@ -295,3 +295,26 @@ tr.is-untested:hover { background: transparent; }
   .sidebar { position: static; }
   .form-grid { grid-template-columns: 1fr; }
 }
+
+/* 登录门禁：前端演示级校验，不启用服务端鉴权，也不改 /whotoken/v1 契约。 */
+.login-screen { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #f2f3f5; }
+.login-card {
+  width: 360px; max-width: 100%; display: grid; gap: 14px;
+  padding: 28px; background: #fff; border: 1px solid #e5e6eb; border-radius: 14px;
+  box-shadow: 0 12px 40px rgba(20, 22, 26, .08);
+}
+.login-brand { font-family: Arial, Helvetica, "PingFang SC", sans-serif; font-size: 24px; font-weight: 800; letter-spacing: -.6px; color: #14161a; }
+.login-brand span { color: #ff9a00; }
+.login-title { margin: 0; font-size: 17px; }
+.login-desc, .login-note { margin: 0; font-size: 12px; opacity: .6; line-height: 1.6; }
+.login-note { font-size: 11px; opacity: .5; }
+.login-card label { margin: 0; font-size: 13px; }
+.login-card .primary { width: 100%; margin-top: 4px; }
+.login-error { margin: 0; }
+
+.nav-foot p { margin: 0 0 6px; }
+.nav-logout { padding: 0; border: none; background: none; color: #0958d9; font-size: 11px; }
+
+/* 用户管理：编辑行下方的可选密码输入框。 */
+.user-inline-edit { margin-top: 14px; padding-top: 12px; border-top: 1px solid #f0f1f3; }
+.user-inline-edit label { max-width: 320px; }

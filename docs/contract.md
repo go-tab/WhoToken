@@ -4,7 +4,7 @@
 
 **基座约定**：所有 API 与管理界面统一挂在 `/whotoken` 下（如 `POST /whotoken/v1/aggregate`、`GET /whotoken/v1/portals`、`GET /whotoken/healthz`）。根路径不暴露 API，避免在共享服务器上与其它项目争用 `/v1`。宿主配置的适配地址应带 `/whotoken`，例如 `http://127.0.0.1:9009/whotoken`。
 
-当前工作区代码是**内部工具模式**，与已发布的 `v0.1.1` 不同：不再有自身 Bearer 鉴权。
+当前工作区代码已启用**调试台权限模式**：管理界面与配置写操作需要登录，宿主验真链路仍无鉴权；与已发布的 `v0.1.2`（内部工具模式）和 `v0.1.1`（自身 Bearer 鉴权）都不同。
 
 ## 0. 链路与边界
 
@@ -27,10 +27,20 @@ B               把 identity / apis 放进页面变量池，并清理 strip_quer
 通用约定：
 
 - 默认只监听回环地址，不对公网开放；地址与端口由 `config/environment` 选中的环境文件决定；
-- 当前阶段所有 HTTP API 不需要自身鉴权；
+- 宿主验真链路（`POST /whotoken/v1/introspect`、`POST /whotoken/v1/aggregate`）、`GET /whotoken/healthz` 与只读配置清单 `GET /whotoken/v1/portals` 不需要登录；配置写操作需要登录，用户管理仅管理员可用；调试台 Web 是否强制浏览器登录由 `WHOTOKEN_WEB_LOGIN_REQUIRED` 决定，默认 `0` 由登录页自动提交默认账户；
 - 所有响应为 JSON，成功包一层 `{"code":0,"message":"ok","data":...}`；
 - 门户令牌明文不得写入日志；日志只记令牌 SHA-256 前 8 字节指纹；请求预览与响应体里的令牌一律打码为 `<JWT>`；
 - `/whotoken/` 由本服务直接提供静态调试台；`/` 302 到 `/whotoken/`；部署包通过 `WHOTOKEN_WEB_DIR` 指向包内 `web/`，无需 nginx。
+
+## 权限与账户
+
+- 首次启动在 `WHOTOKEN_DB` 指向的 SQLite 中写入默认管理员 `admin` / `admin9986`；密码用 PBKDF2-HMAC-SHA256 加盐哈希存储，不保存明文；
+- `POST /whotoken/v1/auth/login` 接受 `{username,password}`，成功后下发 HttpOnly cookie `whotoken_session`（有效期 12 小时）；`POST /whotoken/v1/auth/logout` 注销，`GET /whotoken/v1/auth/session` 返回当前登录态及 `web_login_required`；
+- 角色分 `admin` 与 `user`：管理员可通过 `GET/POST /whotoken/v1/users`、`PUT/DELETE /whotoken/v1/users/{username}` 新增账户、改密、改角色、启停与删除；普通用户只能使用调试台，不能管理账户或写配置；
+- 系统至少保留一个启用的管理员；账户被停用或删除后，其旧会话立即失效；
+- `WHOTOKEN_WEB_LOGIN_REQUIRED=0`（默认）时，未登录访问统一跳转 `/whotoken/login`；前端识别 `web_login_required=false` 后预填并提交 `admin` / `admin9986`，成功后进入配置清单。提交失败（改密、停用、网络异常等）时停留在登录页并展示错误，用户可手工修正后重试。
+- `WHOTOKEN_WEB_LOGIN_REQUIRED=1`（也接受 `true` / `yes` / `on`）时，未登录访问调试台会跳转 `/whotoken/login`；登录页与静态资源免登录。
+- 自动提交只发生在登录页前端，服务端不会静默建会话；裸 API 调用仍受 `requireAuth` / `requireAdmin` 保护，宿主验真接口不读该 cookie，请求/响应契约不变。
 
 ## 链路 ID 与日志
 

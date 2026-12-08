@@ -46,7 +46,7 @@ func WithTrace(ctx context.Context, requestID, gtabTraceID string) context.Conte
 }
 
 // Client 验真服务客户端。
-// Token 为历史兼容字段：当前 WhoToken 是内部工具，不启用自身鉴权，该字段不再发送。
+// Token 为历史兼容字段：宿主验真链路不需要自身鉴权，该字段不再发送；调试台登录使用独立 cookie 会话。
 type Client struct {
 	BaseURL    string
 	Token      string
@@ -63,6 +63,26 @@ type Identity struct {
 	DepartIDs string   `json:"depart_ids,omitempty"`
 	Roles     []string `json:"roles,omitempty"`
 	Reason    string   `json:"reason,omitempty"`
+}
+
+// FieldMeta 是验真字段的自描述；sql_key 由验真服务决定，宿主不维护字段注册表。
+type FieldMeta struct {
+	Value         any      `json:"value"`
+	Type          string   `json:"type"`
+	SQLKey        string   `json:"sql_key,omitempty"`
+	LegacySQLKeys []string `json:"legacy_sql_keys,omitempty"`
+	SQLEligible   bool     `json:"sql_eligible"`
+	Trusted       bool     `json:"trusted"`
+	Display       bool     `json:"display,omitempty"`
+}
+
+// Verification 是宿主消费的动态字段信封；SchemaVersion 为 0 表示老服务端，走固定字段兼容路径。
+type Verification struct {
+	SchemaVersion int                  `json:"schema_version"`
+	Status        string               `json:"status"`
+	ReasonCode    string               `json:"reason_code"`
+	Reason        string               `json:"reason"`
+	Fields        map[string]FieldMeta `json:"fields"`
 }
 
 // PortalView 已启用门户的接线摘要，不含凭据。
@@ -171,10 +191,11 @@ type AggregateResult struct {
 		DisplayName string `json:"display_name"`
 		Kind        string `json:"kind"`
 	} `json:"portal"`
-	TokenSource string               `json:"token_source"`
-	StripQuery  []string             `json:"strip_query"`
-	Identity    map[string]any       `json:"identity"`
-	APIs        []AggregateAPIResult `json:"apis"`
+	TokenSource  string               `json:"token_source"`
+	StripQuery   []string             `json:"strip_query"`
+	Identity     map[string]any       `json:"identity"`
+	APIs         []AggregateAPIResult `json:"apis"`
+	Verification Verification         `json:"verification"`
 }
 
 // Aggregate 提交原始请求快照；服务按 query.portal 直接命中实例，按接口顺序逐条请求并整理结果列表。宿主不解释门户语义。

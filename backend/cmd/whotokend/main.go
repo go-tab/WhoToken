@@ -1,4 +1,4 @@
-// whotokend 是独立验真工具：默认只监听回环，不启用自身鉴权。
+// whotokend 是独立验真工具：默认只监听回环；调试台 Web 是否强制登录由配置决定，宿主验真链路保持无鉴权。
 package main
 
 import (
@@ -25,7 +25,11 @@ func main() {
 	defer closeLogs()
 
 	handler := httpapi.New(web.FS, cfg.WebDir)
-	logging.Infof("whotokend 监听 %s（工具模式：未启用自身鉴权）", cfg.Listen)
+	webLoginMode := "登录页自动登录（admin/admin9986）"
+	if cfg.WebLoginRequired {
+		webLoginMode = "强制浏览器登录"
+	}
+	logging.Infof("whotokend 监听 %s（调试台 Web：%s；宿主验真链路无鉴权）", cfg.Listen, webLoginMode)
 	if err := http.ListenAndServe(cfg.Listen, handler); err != nil {
 		logging.Errorf("whotokend 退出: %v", err)
 		os.Exit(1)

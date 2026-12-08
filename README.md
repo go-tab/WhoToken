@@ -5,7 +5,7 @@
 
 模块路径：`github.com/go-tab/whotoken` · 仓库：`github.com/go-tab/WhoToken` · 许可证：GPL-3.0（与 go-tab 一致）
 
-当前发布版本 `v0.1.2` 为**内部工具模式**（不启用自身鉴权），契约以本文与 [`docs/contract.md`](docs/contract.md) 为准；旧的 `v0.1.1` 仍带自身 Bearer 鉴权。
+当前工作区（未发布）已启用**权限模式**：管理员可管理账户，配置写操作需要登录；调试台 Web 默认经登录页自动填入并提交 `admin` / `admin9986`，配置 `WHOTOKEN_WEB_LOGIN_REQUIRED=1` 后必须浏览器手工登录；宿主验真链路保持无鉴权。契约以本文与 [`docs/contract.md`](docs/contract.md) 为准；已发布的 `v0.1.2` 为内部工具模式（不启用自身鉴权），更早的 `v0.1.1` 带自身 Bearer 鉴权。
 
 ## 它解决什么问题
 
@@ -17,7 +17,7 @@
 - 每条接口有「请求脚本 `build`」与「结果脚本 `handle`」两个动态环节，脚本留空就按登记的静态配置发请求并原样返回；
 - 没有 plan 路由分析、catalog 与全局规则；实例在请求到达时就已经确定。
 
-**边界**：WhoToken 默认只监听回环地址，不对公网开放。当前阶段不启用自身鉴权；如果以后做企业级共享服务，再把鉴权作为独立阶段加回来。
+**边界**：WhoToken 默认只监听回环地址，不对公网开放。调试台默认经登录页自动填入并提交 `admin` / `admin9986`；把 `WHOTOKEN_WEB_LOGIN_REQUIRED=1` 写进配置文件后改为强制浏览器手工登录。宿主验真接口仍无需鉴权。
 
 ## 对外契约
 
@@ -87,6 +87,8 @@ make dev
 ```
 
 打开 `http://<WHOTOKEN_HOST>:<WHOTOKEN_WEB_PORT>/whotoken/` 进入**配置清单**（默认环境的具体值见 `config/environments/whotoken.local.conf`），页面自动载入配置，不需要填服务 token：
+
+调试台已启用权限模式：首次启动自动创建管理员 `admin` / `admin9986`，登录态用 HttpOnly cookie 保存 12 小时。默认 `WHOTOKEN_WEB_LOGIN_REQUIRED=0`，未登录访问统一跳转 `/whotoken/login`，登录页自动填入并提交 `admin` / `admin9986`，成功后进入配置清单（不需要手工输入）；改成 `1` 后同样跳转登录页，但必须手工填写。自动登录只作用于 Web 页面，裸 API 调用仍需登录；宿主验真接口 `/whotoken/v1/introspect`、`/aggregate` 和只读配置清单 `/whotoken/v1/portals` 始终不需要登录。管理员在「用户管理」可新增账户、重置密码、调整角色（管理员 / 普通用户）与启停账户，系统始终保留至少一个启用的管理员。
 
 - 「新增」创建实例；点击实例名或「进入详情」打开该实例的**实例配置页**；页面顶部页签可切换到另外两个独立页面；
 - 「默认」是随仓库自带的 YAML 配置（文件只读），「自定义」是页面「新增」创建的配置（可编辑、删除）；编辑默认实例会生成同名自定义覆盖配置，或改名另存为新实例，YAML 文件不变；
@@ -158,13 +160,14 @@ backend/data/whotoken.db
 | `WHOTOKEN_HOST` | 环境文件 | 监听地址，保持回环、不对公网开放 |
 | `WHOTOKEN_PORT` | 环境文件 | 后端端口 |
 | `WHOTOKEN_WEB_PORT` | 环境文件 | Vite 调试台端口 |
+| `WHOTOKEN_WEB_LOGIN_REQUIRED` | `0` | `1` / `true` / `yes` / `on` 强制浏览器登录；默认 `0` 由登录页自动填入并提交 `admin` / `admin9986` |
 | `WHOTOKEN_LISTEN` | `<HOST>:<PORT>` | 服务监听地址，由 `Makefile` / `start.sh` 注入；直接覆盖它可临时改地址 |
 | `WHOTOKEN_CONFIG` | `$(CURDIR)/backend/config/portals.d` | 默认配置目录（YAML） |
 | `WHOTOKEN_DB` | `$(CURDIR)/backend/data/whotoken.db` | 自定义配置库路径（SQLite） |
 | `WHOTOKEN_WEB_DIR` | 空 | 部署包静态页目录；为空时回退内嵌资源 |
 | `WHOTOKEN_DEBUG` | `0` | `1` / `true` / `yes` / `on` 打开结构化访问日志与成功链路日志；默认关闭，日志量不变 |
 
-上述前五项由环境文件集中管理，一般不需要手工设置；命令行同名变量优先级最高。`WHOTOKEN_DEBUG` 默认 `0`，可用 `WHOTOKEN_DEBUG=1 make air` 或部署包 `WHOTOKEN_DEBUG=1 ./start.sh` 临时打开，不必改环境文件。`WHOTOKEN_TOKEN` 已不再使用。直接运行二进制且完全没有注入环境时，`whotokend` 回退到 `127.0.0.1:9009`（仅兜底，建议通过 `make` 或 `start.sh` 启动）。
+上述前五项由环境文件集中管理，一般不需要手工设置；命令行同名变量优先级最高。`WHOTOKEN_DEBUG` 默认 `0`，可用 `WHOTOKEN_DEBUG=1 make air` 或部署包 `WHOTOKEN_DEBUG=1 ./start.sh` 临时打开，不必改环境文件。`WHOTOKEN_WEB_LOGIN_REQUIRED` 同样写进所选环境文件或部署包 `whotoken.conf`，命令行可临时覆盖；默认 `0` 时由登录页自动提交，无需手工输入。`WHOTOKEN_TOKEN` 已不再使用。直接运行二进制且完全没有注入环境时，`whotokend` 回退到 `127.0.0.1:9009`（仅兜底，建议通过 `make` 或 `start.sh` 启动）。
 
 ## 日志与链路 ID
 
@@ -267,6 +270,8 @@ WHOTOKEN_ACCESS_LOG=./logs/access.log
 WHOTOKEN_ERROR_LOG=./logs/error.log
 WHOTOKEN_DEBUG_LOG=./logs/debug.log
 WHOTOKEN_DEBUG=0
+# 0=登录页自动填入并提交 admin/admin9986；1=必须浏览器登录
+WHOTOKEN_WEB_LOGIN_REQUIRED=0
 ```
 
 进程环境变量优先于配置文件，部署到 systemd/容器时可只注入需要的项。`/whotoken/`、`/whotoken/portals/*` 与 `/whotoken/v1/*` 都由同一个 `whotokend` 提供，前端子路径回退到单页入口，不需要 nginx。交叉编译平台可用 `PACKAGE_GOOS` / `PACKAGE_GOARCH` 覆盖（默认 `linux` / `amd64`）。

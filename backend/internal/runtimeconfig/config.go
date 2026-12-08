@@ -7,6 +7,7 @@
 //	WHOTOKEN_CONFIG=./config/portals.d
 //	WHOTOKEN_DB=./data/whotoken.db
 //	WHOTOKEN_LOG_DIR=./logs
+//	WHOTOKEN_WEB_LOGIN_REQUIRED=0
 //
 // 进程环境变量优先于配置文件（方便容器或临时覆盖）。未指定配置文件时行为与旧版一致，
 // 只读环境变量并回落到内置默认值。
@@ -33,6 +34,9 @@ type Config struct {
 	ErrorLog  string
 	DebugLog  string
 	Debug     bool
+	// WebLoginRequired 为 true 时，调试台 Web 必须浏览器登录；
+	// 默认 false，登录页预填并提交 admin/admin9986，成功后进入调试台。
+	WebLoginRequired bool
 }
 
 // Load 读取配置文件并把未设置的环境变量补齐，返回已解析为绝对路径的配置。
@@ -60,12 +64,13 @@ func Load() (Config, error) {
 
 	logDir := resolvePath(baseDir, strings.TrimSpace(os.Getenv("WHOTOKEN_LOG_DIR")))
 	cfg := Config{
-		Listen:    listen,
-		WebDir:    resolvePath(baseDir, strings.TrimSpace(os.Getenv("WHOTOKEN_WEB_DIR"))),
-		ConfigDir: resolvePath(baseDir, defaultIfEmpty(strings.TrimSpace(os.Getenv("WHOTOKEN_CONFIG")), "config/portals.d")),
-		DBPath:    resolvePath(baseDir, defaultIfEmpty(strings.TrimSpace(os.Getenv("WHOTOKEN_DB")), "data/whotoken.db")),
-		LogDir:    logDir,
-		Debug:     isTruthy(os.Getenv("WHOTOKEN_DEBUG")),
+		Listen:           listen,
+		WebDir:           resolvePath(baseDir, strings.TrimSpace(os.Getenv("WHOTOKEN_WEB_DIR"))),
+		ConfigDir:        resolvePath(baseDir, defaultIfEmpty(strings.TrimSpace(os.Getenv("WHOTOKEN_CONFIG")), "config/portals.d")),
+		DBPath:           resolvePath(baseDir, defaultIfEmpty(strings.TrimSpace(os.Getenv("WHOTOKEN_DB")), "data/whotoken.db")),
+		LogDir:           logDir,
+		Debug:            isTruthy(os.Getenv("WHOTOKEN_DEBUG")),
+		WebLoginRequired: isTruthy(os.Getenv("WHOTOKEN_WEB_LOGIN_REQUIRED")),
 	}
 	cfg.ServerLog = resolveLogPath(baseDir, logDir, os.Getenv("WHOTOKEN_SERVER_LOG"), "server.log")
 	cfg.AccessLog = resolveLogPath(baseDir, logDir, os.Getenv("WHOTOKEN_ACCESS_LOG"), "access.log")

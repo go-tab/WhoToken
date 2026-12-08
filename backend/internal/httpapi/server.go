@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -30,7 +31,7 @@ type Server struct {
 	debug   bool
 }
 
-// New 构造 HTTP handler。当前 WhoToken 是内部工具，不启用自身鉴权。
+// New 构造 HTTP handler。调试台启用自身鉴权；宿主验真链路保持开放。
 // webDir 非空且目录存在时从磁盘提供静态页（部署包形态），否则回退内嵌 FS。
 func New(webFS fs.FS, webDir string) http.Handler {
 	s := &Server{limiter: newIPLimiter(), scripts: scripts.NewEngine(), debug: debugLoggingEnabled()}
@@ -38,20 +39,28 @@ func New(webFS fs.FS, webDir string) http.Handler {
 	apiMux.HandleFunc("GET /whotoken/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
+	// 宿主验真链路（introspect / aggregate）与只读配置清单保持开放；写操作需要登录，用户管理仅管理员可用。
+	apiMux.HandleFunc("POST /whotoken/v1/auth/login", s.login)
+	apiMux.HandleFunc("POST /whotoken/v1/auth/logout", s.logout)
+	apiMux.HandleFunc("GET /whotoken/v1/auth/session", s.getSession)
+	apiMux.HandleFunc("GET /whotoken/v1/users", requireAdmin(s.listUsers))
+	apiMux.HandleFunc("POST /whotoken/v1/users", requireAdmin(s.createUser))
+	apiMux.HandleFunc("PUT /whotoken/v1/users/{username}", requireAdmin(s.updateUser))
+	apiMux.HandleFunc("DELETE /whotoken/v1/users/{username}", requireAdmin(s.deleteUser))
 	apiMux.HandleFunc("GET /whotoken/v1/portals", s.listPortals)
-	apiMux.HandleFunc("POST /whotoken/v1/portals", s.createPortal)
-	apiMux.HandleFunc("PUT /whotoken/v1/portals/{name}", s.updatePortal)
-	apiMux.HandleFunc("DELETE /whotoken/v1/portals/{name}", s.deletePortal)
+	apiMux.HandleFunc("POST /whotoken/v1/portals", requireAdmin(s.createPortal))
+	apiMux.HandleFunc("PUT /whotoken/v1/portals/{name}", requireAdmin(s.updatePortal))
+	apiMux.HandleFunc("DELETE /whotoken/v1/portals/{name}", requireAdmin(s.deletePortal))
 	apiMux.HandleFunc("GET /whotoken/v1/portals/{name}/apis", s.listAPIs)
-	apiMux.HandleFunc("POST /whotoken/v1/portals/{name}/apis", s.createAPI)
-	apiMux.HandleFunc("PUT /whotoken/v1/portals/{name}/apis/{api}", s.updateAPI)
-	apiMux.HandleFunc("DELETE /whotoken/v1/portals/{name}/apis/{api}", s.deleteAPI)
-	apiMux.HandleFunc("POST /whotoken/v1/portals/{name}/apis/template", s.applyTemplate)
-	apiMux.HandleFunc("POST /whotoken/v1/portals/{name}/apis/{api}/debug", s.debugAPI)
+	apiMux.HandleFunc("POST /whotoken/v1/portals/{name}/apis", requireAdmin(s.createAPI))
+	apiMux.HandleFunc("PUT /whotoken/v1/portals/{name}/apis/{api}", requireAdmin(s.updateAPI))
+	apiMux.HandleFunc("DELETE /whotoken/v1/portals/{name}/apis/{api}", requireAdmin(s.deleteAPI))
+	apiMux.HandleFunc("POST /whotoken/v1/portals/{name}/apis/template", requireAdmin(s.applyTemplate))
+	apiMux.HandleFunc("POST /whotoken/v1/portals/{name}/apis/{api}/debug", requireAdmin(s.debugAPI))
 	// 调试台暂存的门户令牌：按实例存本地库，默认 7 天（令牌 exp 更早则按 exp）。
-	apiMux.HandleFunc("GET /whotoken/v1/portals/{name}/debug-token", s.getDebugToken)
-	apiMux.HandleFunc("PUT /whotoken/v1/portals/{name}/debug-token", s.saveDebugToken)
-	apiMux.HandleFunc("POST /whotoken/v1/scripts/validate", s.validateScripts)
+	apiMux.HandleFunc("GET /whotoken/v1/portals/{name}/debug-token", requireAuth(s.getDebugToken))
+	apiMux.HandleFunc("PUT /whotoken/v1/portals/{name}/debug-token", requireAuth(s.saveDebugToken))
+	apiMux.HandleFunc("POST /whotoken/v1/scripts/validate", requireAuth(s.validateScripts))
 	apiMux.HandleFunc("POST /whotoken/v1/introspect", s.introspect)
 	apiMux.HandleFunc("POST /whotoken/v1/aggregate", s.aggregate)
 
@@ -160,6 +169,19 @@ func (s *Server) logDebug(ctx context.Context, event, detail string) {
 func mountWeb(mux *http.ServeMux, staticFS fs.FS) {
 	fileServer := http.FileServer(http.FS(staticFS))
 	mux.Handle("/whotoken/", http.StripPrefix("/whotoken/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clean := strings.TrimPrefix(r.URL.Path, "/")
+		// 登录页本身必须免登录可达，否则会形成重定向循环。自动登录也经由本页完成：
+		// 前端识别 web_login_required=false 后预填并提交默认账户，流程与其他登录一致。
+		if clean == "login" {
+			serveIndex(w, r, staticFS)
+			return
+		}
+		if !isPublicWebAsset(clean) {
+			if _, ok := sessionFromRequest(r); !ok {
+				http.Redirect(w, r, "/whotoken/login", http.StatusFound)
+				return
+			}
+		}
 		if isPortalDetailPath(r.URL.Path) {
 			serveIndex(w, r, staticFS)
 			return
@@ -175,10 +197,27 @@ func mountWeb(mux *http.ServeMux, staticFS fs.FS) {
 	})
 }
 
+// isPublicWebAsset 判断是否为登录页也需要加载的静态资源；其余文档路由走会话校验。
+func isPublicWebAsset(path string) bool {
+	clean := strings.TrimPrefix(path, "/")
+	if clean == "" {
+		return false
+	}
+	if strings.HasPrefix(clean, "assets/") {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(clean)) {
+	case ".js", ".css", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2", ".map":
+		return true
+	default:
+		return false
+	}
+}
+
 // isPortalDetailPath 判断是否为前端子页面路由；静态资源仍交给 FileServer。
 func isPortalDetailPath(path string) bool {
 	clean := strings.TrimPrefix(path, "/")
-	return clean == "portals" || strings.HasPrefix(clean, "portals/")
+	return clean == "login" || clean == "users" || clean == "portals" || strings.HasPrefix(clean, "portals/")
 }
 
 func serveIndex(w http.ResponseWriter, r *http.Request, staticFS fs.FS) {

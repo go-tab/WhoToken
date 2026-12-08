@@ -35,11 +35,12 @@ type aggregateAPIResult struct {
 
 // aggregateData 是 B 收到的全部内容：命中的实例、约定参数、汇总字段与按顺序执行的结果列表。
 type aggregateData struct {
-	Portal      map[string]any       `json:"portal"`
-	TokenSource string               `json:"token_source"`
-	StripQuery  []string             `json:"strip_query"`
-	Identity    map[string]any       `json:"identity"`
-	APIs        []aggregateAPIResult `json:"apis"`
+	Portal       map[string]any       `json:"portal"`
+	TokenSource  string               `json:"token_source"`
+	StripQuery   []string             `json:"strip_query"`
+	Identity     map[string]any       `json:"identity"`
+	APIs         []aggregateAPIResult `json:"apis"`
+	Verification verificationData     `json:"verification"`
 }
 
 // aggregate：portal 直接命中实例，按 token_sources 取约定令牌，按接口顺序逐条请求，
@@ -118,11 +119,12 @@ func (s *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, success(aggregateData{
-		Portal:      portalSummary(p),
-		TokenSource: resolution.TokenSource,
-		StripQuery:  resolution.StripQuery,
-		Identity:    identity,
-		APIs:        results,
+		Portal:       portalSummary(p),
+		TokenSource:  resolution.TokenSource,
+		StripQuery:   resolution.StripQuery,
+		Identity:     identity,
+		APIs:         results,
+		Verification: buildVerification(identity),
 	}))
 	valid, _ := identity["valid"].(bool)
 	s.logDebug(r.Context(), "aggregate_done", fmt.Sprintf("portal=%s apis=%d identity_valid=%t", p.Name, len(results), valid))
@@ -333,10 +335,10 @@ func writeUnresolvedAggregate(w http.ResponseWriter, resolution portal.RequestRe
 	if len(strip) == 0 {
 		strip = []string{"portal"}
 	}
+	identity := map[string]any{"valid": false, "reason": reason}
 	writeJSON(w, http.StatusOK, success(aggregateData{
 		Portal: portalSummary(resolution.Portal), TokenSource: resolution.TokenSource, StripQuery: strip,
-		Identity: map[string]any{"valid": false, "reason": reason},
-		APIs:     []aggregateAPIResult{},
+		Identity: identity, APIs: []aggregateAPIResult{}, Verification: buildVerification(identity),
 	}))
 }
 
@@ -344,10 +346,10 @@ func writeAggregateInvalid(w http.ResponseWriter, p portal.Portal, tokenSource s
 	if len(strip) == 0 {
 		strip = []string{"portal"}
 	}
+	identity := map[string]any{"valid": false, "reason": reason}
 	writeJSON(w, http.StatusOK, success(aggregateData{
 		Portal: portalSummary(p), TokenSource: tokenSource, StripQuery: strip,
-		Identity: map[string]any{"valid": false, "reason": reason},
-		APIs:     []aggregateAPIResult{},
+		Identity: identity, APIs: []aggregateAPIResult{}, Verification: buildVerification(identity),
 	}))
 }
 

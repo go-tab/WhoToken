@@ -73,7 +73,12 @@ const detailRouteFallback: Plugin = {
   configureServer(server) {
     server.middlewares.use((req, _res, next) => {
       const pathname = (req.url || '').split('?')[0];
-      if (pathname === '/whotoken/portals' || pathname.startsWith('/whotoken/portals/')) {
+      if (
+        pathname === '/whotoken/login' ||
+        pathname === '/whotoken/users' ||
+        pathname === '/whotoken/portals' ||
+        pathname.startsWith('/whotoken/portals/')
+      ) {
         req.url = '/whotoken/index.html';
       }
       next();
