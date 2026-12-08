@@ -22,10 +22,15 @@ const (
 		name TEXT NOT NULL,
 		display_name TEXT NOT NULL DEFAULT '',
 		purpose TEXT NOT NULL DEFAULT '',
+		targets TEXT NOT NULL DEFAULT '[]',
 		method TEXT NOT NULL DEFAULT 'GET',
 		path TEXT NOT NULL DEFAULT '',
+		reference_path TEXT NOT NULL DEFAULT '',
+		base_url TEXT NOT NULL DEFAULT '',
 		headers_json TEXT NOT NULL DEFAULT '{}',
 		body_template TEXT NOT NULL DEFAULT '',
+		request_script TEXT NOT NULL DEFAULT '',
+		response_script TEXT NOT NULL DEFAULT '',
 		description TEXT NOT NULL DEFAULT '',
 		enabled INTEGER NOT NULL DEFAULT 1,
 		sort_order INTEGER NOT NULL DEFAULT 0,
@@ -38,16 +43,67 @@ const (
 	)`
 	apiIndexSQL  = `CREATE INDEX IF NOT EXISTS idx_portal_apis ON portal_apis(portal_name, sort_order, id)`
 	maxDebugBody = 64 << 10
+	// maxScriptBytes 与 scripts.MaxSourceBytes 一致，存储层先挡住超大源码。
+	maxScriptBytes = 32 << 10
 
-	apiColumns = `id, portal_name, name, display_name, purpose, method, path,
-		headers_json, body_template, description, enabled, sort_order, updated_at`
+	apiColumns = `id, portal_name, name, display_name, purpose, targets, method, path,
+		reference_path, base_url, headers_json, body_template, request_script, response_script,
+		description, enabled, sort_order, updated_at`
 )
+
+// RequestIDHeader / GTabTraceIDHeader 是 C 与宿主、上游共用的两层链路 ID：
+// 前者一次 HTTP 请求一个，后者一次分享会话一个；入站接收、出站透传同一对值。
+const (
+	RequestIDHeader   = "X-Request-Id"
+	GTabTraceIDHeader = "X-Gtab-Trace-Id"
+)
+
+type requestIDContextKey struct{}
+type gtabTraceIDContextKey struct{}
+
+// WithRequestID 把本次入站请求的链路 ID 放进上下文，供出站调用透传。
+func WithRequestID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, requestIDContextKey{}, id)
+}
+
+// RequestIDFromContext 读取链路 ID；没有中间件时返回空串。
+func RequestIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDContextKey{}).(string)
+	return id
+}
+
+// WithGTabTraceID 把本次入站请求的会话级链路 ID 放进上下文，供出站调用透传。
+func WithGTabTraceID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, gtabTraceIDContextKey{}, id)
+}
+
+// GTabTraceIDFromContext 读取会话级链路 ID；入站未带该头时返回空串。
+func GTabTraceIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(gtabTraceIDContextKey{}).(string)
+	return id
+}
+
+// TraceHeaders 汇总本次入站需要透传给上游的链路 ID 头；两个 ID 都缺失时返回空 map。
+// 这里只放 ID，不含任何会话凭据，也不含门户令牌。
+func TraceHeaders(ctx context.Context) map[string]string {
+	headers := make(map[string]string, 2)
+	if id := RequestIDFromContext(ctx); id != "" {
+		headers[RequestIDHeader] = id
+	}
+	if id := GTabTraceIDFromContext(ctx); id != "" {
+		headers[GTabTraceIDHeader] = id
+	}
+	return headers
+}
 
 var (
 	// ErrAPINotFound 表示所选实例下没有这条接口。
-	ErrAPINotFound = errors.New("接口不存在")
-	apiNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
-	allowedMethods = map[string]bool{
+	ErrAPINotFound           = errors.New("接口不存在")
+	apiNamePattern           = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	targetPattern            = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+	reservedTargets          = map[string]bool{"portal": true, "identity": true, "apis": true}
+	defaultIntrospectTargets = []string{"valid", "username", "realname", "org_code", "org_name", "depart_ids", "roles"}
+	allowedMethods           = map[string]bool{
 		http.MethodGet: true, http.MethodPost: true, http.MethodPut: true,
 		http.MethodPatch: true, http.MethodDelete: true, http.MethodHead: true,
 	}
@@ -57,44 +113,62 @@ var (
 	}
 )
 
-// PortalAPI 是一个门户实例下的外部接口登记（验真、身份、组织等）。
+// PortalAPI 是一个门户实例下的外部接口登记。
+// ReferencePath 是模板给出的「对标接口」（功能点基线，不随现场改名而变）；
+// BaseURL + Path 是「实际接口」：BaseURL 为空时跟随实例的 base_url。
 type PortalAPI struct {
-	ID           int64  `json:"id"`
-	PortalName   string `json:"portal_name"`
-	Name         string `json:"name"`
-	DisplayName  string `json:"display_name"`
-	Purpose      string `json:"purpose"`
-	Method       string `json:"method"`
-	Path         string `json:"path"`
-	HeadersJSON  string `json:"headers_json"`
-	BodyTemplate string `json:"body_template"`
-	Description  string `json:"description"`
-	Enabled      bool   `json:"enabled"`
-	SortOrder    int    `json:"sort_order"`
-	UpdatedAt    string `json:"updated_at"`
+	ID             int64    `json:"id"`
+	PortalName     string   `json:"portal_name"`
+	Name           string   `json:"name"`
+	DisplayName    string   `json:"display_name"`
+	Purpose        string   `json:"purpose"`
+	Targets        []string `json:"targets"`
+	Method         string   `json:"method"`
+	Path           string   `json:"path"`
+	ReferencePath  string   `json:"reference_path"`
+	BaseURL        string   `json:"base_url"`
+	HeadersJSON    string   `json:"headers_json"`
+	BodyTemplate   string   `json:"body_template"`
+	RequestScript  string   `json:"request_script"`
+	ResponseScript string   `json:"response_script"`
+	Description    string   `json:"description"`
+	Enabled        bool     `json:"enabled"`
+	SortOrder      int      `json:"sort_order"`
+	UpdatedAt      string   `json:"updated_at"`
 }
 
 // APIInput 是页面新增/编辑接口时提交的字段。
 type APIInput struct {
-	Name         string `json:"name"`
-	DisplayName  string `json:"display_name"`
-	Purpose      string `json:"purpose"`
-	Method       string `json:"method"`
-	Path         string `json:"path"`
-	HeadersJSON  string `json:"headers_json"`
-	BodyTemplate string `json:"body_template"`
-	Description  string `json:"description"`
-	Enabled      bool   `json:"enabled"`
-	SortOrder    int    `json:"sort_order"`
+	Name           string   `json:"name"`
+	DisplayName    string   `json:"display_name"`
+	Purpose        string   `json:"purpose"`
+	Targets        []string `json:"targets"`
+	Method         string   `json:"method"`
+	Path           string   `json:"path"`
+	ReferencePath  string   `json:"reference_path"`
+	BaseURL        string   `json:"base_url"`
+	HeadersJSON    string   `json:"headers_json"`
+	BodyTemplate   string   `json:"body_template"`
+	RequestScript  string   `json:"request_script"`
+	ResponseScript string   `json:"response_script"`
+	Description    string   `json:"description"`
+	Enabled        bool     `json:"enabled"`
+	SortOrder      int      `json:"sort_order"`
 }
 
-// DebugResult 是一次接口调试调用的原始结果。令牌只在打码后的预览里出现。
+// DebugResult 是一次接口调试调用的原始结果。
+// 所有面向调用方的信息都经过令牌打码；真实令牌只用于服务端发出的那一次 HTTP 请求。
 type DebugResult struct {
-	Status         int    `json:"status"`
-	ElapsedMS      int64  `json:"elapsed_ms"`
-	RequestPreview string `json:"request_preview"`
-	Body           string `json:"body"`
-	Truncated      bool   `json:"truncated"`
+	Status          int               `json:"status"`
+	ElapsedMS       int64             `json:"elapsed_ms"`
+	RequestMethod   string            `json:"request_method"`
+	RequestURL      string            `json:"request_url"`
+	RequestHeaders  map[string]string `json:"request_headers"`
+	RequestBody     string            `json:"request_body"`
+	ResponseHeaders map[string]string `json:"response_headers"`
+	RequestPreview  string            `json:"request_preview"`
+	Body            string            `json:"body"`
+	Truncated       bool              `json:"truncated"`
 }
 
 type rowScanner interface {
@@ -104,12 +178,19 @@ type rowScanner interface {
 func scanAPI(row rowScanner) (PortalAPI, error) {
 	var a PortalAPI
 	var enabled int
+	var targetsJSON string
 	if err := row.Scan(
-		&a.ID, &a.PortalName, &a.Name, &a.DisplayName, &a.Purpose, &a.Method, &a.Path,
-		&a.HeadersJSON, &a.BodyTemplate, &a.Description, &enabled, &a.SortOrder, &a.UpdatedAt,
+		&a.ID, &a.PortalName, &a.Name, &a.DisplayName, &a.Purpose, &targetsJSON, &a.Method, &a.Path,
+		&a.ReferencePath, &a.BaseURL, &a.HeadersJSON, &a.BodyTemplate, &a.RequestScript, &a.ResponseScript,
+		&a.Description, &enabled, &a.SortOrder, &a.UpdatedAt,
 	); err != nil {
 		return PortalAPI{}, err
 	}
+	targets, err := decodeTargets(targetsJSON)
+	if err != nil {
+		return PortalAPI{}, err
+	}
+	a.Targets = targets
 	a.Enabled = enabled != 0
 	return a, nil
 }
@@ -142,9 +223,11 @@ func EnsureStarterAPI(p Portal) error {
 		headers = `{"Authorization":"Bearer {token}"}`
 	}
 	_, err = db.Exec(`INSERT OR IGNORE INTO portal_apis
-		(portal_name, name, display_name, purpose, method, path, headers_json, body_template, description, enabled, sort_order, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`,
-		p.Name, "introspect", "令牌验真", "验真", http.MethodGet, path, headers, "",
+		(portal_name, name, display_name, purpose, targets, method, path, reference_path, base_url,
+		 headers_json, body_template, request_script, response_script, description, enabled, sort_order, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, 1, 0, ?)`,
+		p.Name, "introspect", "令牌验真", "验真", encodeTargets(defaultIntrospectTargets),
+		http.MethodGet, path, path, headers, "", defaultRequestScript, starterResponseScript(p.Kind),
 		"由实例验真配置生成，可按需修改。", nowString())
 	if err != nil {
 		return fmt.Errorf("初始化接口失败: %w", err)
@@ -214,10 +297,12 @@ func CreateAPI(portalName string, input APIInput) (PortalAPI, error) {
 	defer db.Close()
 
 	result, err := db.Exec(`INSERT INTO portal_apis
-		(portal_name, name, display_name, purpose, method, path, headers_json, body_template, description, enabled, sort_order, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.PortalName, a.Name, a.DisplayName, a.Purpose, a.Method, a.Path, a.HeadersJSON,
-		a.BodyTemplate, a.Description, boolToInt(a.Enabled), a.SortOrder, a.UpdatedAt)
+		(portal_name, name, display_name, purpose, targets, method, path, reference_path, base_url,
+		 headers_json, body_template, request_script, response_script, description, enabled, sort_order, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.PortalName, a.Name, a.DisplayName, a.Purpose, encodeTargets(a.Targets), a.Method, a.Path,
+		a.ReferencePath, a.BaseURL, a.HeadersJSON, a.BodyTemplate, a.RequestScript, a.ResponseScript,
+		a.Description, boolToInt(a.Enabled), a.SortOrder, a.UpdatedAt)
 	if err != nil {
 		return PortalAPI{}, fmt.Errorf("新增接口失败（接口标识可能重复）: %w", err)
 	}
@@ -254,11 +339,14 @@ func UpdateAPI(portalName, apiName string, input APIInput) (PortalAPI, error) {
 	}
 
 	result, err := db.Exec(`UPDATE portal_apis SET
-		name = ?, display_name = ?, purpose = ?, method = ?, path = ?, headers_json = ?, body_template = ?,
-		description = ?, enabled = ?, sort_order = ?, updated_at = ?
+		name = ?, display_name = ?, purpose = ?, targets = ?, method = ?, path = ?,
+		reference_path = ?, base_url = ?, headers_json = ?, body_template = ?,
+		request_script = ?, response_script = ?, description = ?, enabled = ?, sort_order = ?, updated_at = ?
 		WHERE portal_name = ? AND name = ?`,
-		a.Name, a.DisplayName, a.Purpose, a.Method, a.Path, a.HeadersJSON, a.BodyTemplate,
-		a.Description, boolToInt(a.Enabled), a.SortOrder, a.UpdatedAt, portalName, apiName)
+		a.Name, a.DisplayName, a.Purpose, encodeTargets(a.Targets), a.Method, a.Path,
+		a.ReferencePath, a.BaseURL, a.HeadersJSON, a.BodyTemplate,
+		a.RequestScript, a.ResponseScript, a.Description, boolToInt(a.Enabled), a.SortOrder, a.UpdatedAt,
+		portalName, apiName)
 	if err != nil {
 		return PortalAPI{}, fmt.Errorf("更新接口失败: %w", err)
 	}
@@ -332,28 +420,124 @@ func apiFromInput(portalName string, input APIInput, fixedName string) (PortalAP
 	if !strings.HasPrefix(path, "/") || strings.Contains(path, "://") {
 		return PortalAPI{}, fmt.Errorf("接口路径必须是以 / 开头的相对路径")
 	}
+	// 对标接口是模板的功能点基线；不填时就用当前实际路径当作对标路径。
+	referencePath := strings.TrimSpace(input.ReferencePath)
+	if referencePath == "" {
+		referencePath = path
+	}
+	if !strings.HasPrefix(referencePath, "/") || strings.Contains(referencePath, "://") {
+		return PortalAPI{}, fmt.Errorf("对标接口路径必须是以 / 开头的相对路径")
+	}
+	// 实际接口 host 可逐条覆盖；留空表示跟随实例 base_url。
+	baseURL, err := normalizeAPIBaseURL(input.BaseURL)
+	if err != nil {
+		return PortalAPI{}, err
+	}
 	headers, err := normalizeHeadersJSON(input.HeadersJSON)
 	if err != nil {
 		return PortalAPI{}, err
+	}
+	if len(input.RequestScript) > maxScriptBytes {
+		return PortalAPI{}, fmt.Errorf("请求脚本最多 %d 字节", maxScriptBytes)
+	}
+	if len(input.ResponseScript) > maxScriptBytes {
+		return PortalAPI{}, fmt.Errorf("结果脚本最多 %d 字节", maxScriptBytes)
 	}
 	purpose := strings.TrimSpace(input.Purpose)
 	if purpose == "" {
 		purpose = "自定义"
 	}
+	targets, err := normalizeTargets(input.Targets)
+	if err != nil {
+		return PortalAPI{}, err
+	}
 	return PortalAPI{
-		PortalName:   strings.TrimSpace(portalName),
-		Name:         name,
-		DisplayName:  strings.TrimSpace(input.DisplayName),
-		Purpose:      purpose,
-		Method:       method,
-		Path:         path,
-		HeadersJSON:  headers,
-		BodyTemplate: input.BodyTemplate,
-		Description:  strings.TrimSpace(input.Description),
-		Enabled:      input.Enabled,
-		SortOrder:    input.SortOrder,
-		UpdatedAt:    nowString(),
+		PortalName:     strings.TrimSpace(portalName),
+		Name:           name,
+		DisplayName:    strings.TrimSpace(input.DisplayName),
+		Purpose:        purpose,
+		Targets:        targets,
+		Method:         method,
+		Path:           path,
+		ReferencePath:  referencePath,
+		BaseURL:        baseURL,
+		HeadersJSON:    headers,
+		BodyTemplate:   input.BodyTemplate,
+		RequestScript:  input.RequestScript,
+		ResponseScript: input.ResponseScript,
+		Description:    strings.TrimSpace(input.Description),
+		Enabled:        input.Enabled,
+		SortOrder:      input.SortOrder,
+		UpdatedAt:      nowString(),
 	}, nil
+}
+
+func normalizeTargets(values []string) ([]string, error) {
+	if len(values) == 0 {
+		return []string{}, nil
+	}
+	if len(values) > 16 {
+		return nil, fmt.Errorf("单条接口最多标注 16 个 target")
+	}
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, raw := range values {
+		target := strings.ToLower(strings.TrimSpace(raw))
+		if target == "" {
+			continue
+		}
+		if !targetPattern.MatchString(target) {
+			return nil, fmt.Errorf("target %q 只能用小写字母、数字和下划线，且以字母开头", raw)
+		}
+		if reservedTargets[target] {
+			return nil, fmt.Errorf("target %q 是保留字", target)
+		}
+		if seen[target] {
+			continue
+		}
+		seen[target] = true
+		out = append(out, target)
+	}
+	return out, nil
+}
+
+func encodeTargets(values []string) string {
+	if len(values) == 0 {
+		return "[]"
+	}
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		return "[]"
+	}
+	return string(encoded)
+}
+
+func decodeTargets(value string) ([]string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return []string{}, nil
+	}
+	var values []string
+	if err := json.Unmarshal([]byte(trimmed), &values); err != nil {
+		return nil, fmt.Errorf("接口 targets 格式错误: %w", err)
+	}
+	return normalizeTargets(values)
+}
+
+// normalizeAPIBaseURL 校验接口级「实际接口 host」；留空表示跟随实例 base_url。
+func normalizeAPIBaseURL(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", nil
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", fmt.Errorf("实际接口 host 必须是 http/https 开头且带主机名的地址")
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", fmt.Errorf("实际接口 host 不能带凭据、查询串或片段")
+	}
+	return strings.TrimRight(parsed.String(), "/"), nil
 }
 
 func normalizeHeadersJSON(value string) (string, error) {
@@ -382,15 +566,35 @@ func normalizeHeadersJSON(value string) (string, error) {
 
 // InvokeAPI 用令牌调用选中的外部接口，返回原始响应；请求只在服务端发出。
 func InvokeAPI(ctx context.Context, p Portal, a PortalAPI, token string) (DebugResult, error) {
+	// 请求信息一律用打码版本；即使上游不可达也一并返回，方便调试台看清目标地址。
+	// 两个 header map 先给空对象，保证返回给页面的字段不会是 null。
+	result := DebugResult{
+		RequestHeaders:  map[string]string{},
+		ResponseHeaders: map[string]string{},
+	}
 	method, endpoint, headers, body, err := buildAPIRequest(p, a, token, false)
 	if err != nil {
-		return DebugResult{}, err
+		return result, err
 	}
 	_, previewEndpoint, previewHeaders, previewBody, err := buildAPIRequest(p, a, token, true)
 	if err != nil {
-		return DebugResult{}, err
+		return result, err
 	}
-	preview := requestPreview(method, previewEndpoint, previewHeaders, previewBody)
+	traceHeaders := TraceHeaders(ctx)
+	for key, value := range traceHeaders {
+		// 请求预览必须与实际发出的请求头一致；去掉配置里同名的大小写变体，避免重复。
+		for existing := range previewHeaders {
+			if strings.EqualFold(existing, key) {
+				delete(previewHeaders, existing)
+			}
+		}
+		previewHeaders[key] = value
+	}
+	result.RequestMethod = method
+	result.RequestURL = previewEndpoint
+	result.RequestHeaders = previewHeaders
+	result.RequestBody = previewBody
+	result.RequestPreview = requestPreview(method, previewEndpoint, previewHeaders, previewBody)
 
 	timeout := p.TimeoutMS
 	if timeout <= 0 {
@@ -405,34 +609,49 @@ func InvokeAPI(ctx context.Context, p Portal, a PortalAPI, token string) (DebugR
 	}
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
 	if err != nil {
-		return DebugResult{}, fmt.Errorf("构造接口请求失败")
+		return result, fmt.Errorf("构造接口请求失败")
 	}
 	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	for key, value := range traceHeaders {
 		req.Header.Set(key, value)
 	}
 
 	start := time.Now()
 	resp, err := apiHTTPClient.Do(req)
 	if err != nil {
-		return DebugResult{}, fmt.Errorf("接口不可达: %s", sanitizeUpstreamError(err, token))
+		return result, fmt.Errorf("接口不可达: %s", sanitizeUpstreamError(err, token))
 	}
 	defer resp.Body.Close()
+	result.Status = resp.StatusCode
+	result.ResponseHeaders = headerSnapshot(resp.Header, token)
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDebugBody+1))
 	if err != nil {
-		return DebugResult{}, fmt.Errorf("读取接口响应失败")
+		return result, fmt.Errorf("读取接口响应失败")
 	}
 	truncated := len(raw) > maxDebugBody
 	if truncated {
 		raw = raw[:maxDebugBody]
 	}
-	return DebugResult{
-		Status:         resp.StatusCode,
-		ElapsedMS:      time.Since(start).Milliseconds(),
-		RequestPreview: preview,
-		Body:           string(raw),
-		Truncated:      truncated,
-	}, nil
+	result.ElapsedMS = time.Since(start).Milliseconds()
+	result.Body = string(raw)
+	result.Truncated = truncated
+	return result, nil
+}
+
+// headerSnapshot 把响应头收敛成可安全返回的 map，并打码可能回显的令牌。
+func headerSnapshot(src http.Header, token string) map[string]string {
+	out := make(map[string]string, len(src))
+	for key, values := range src {
+		joined := strings.Join(values, ", ")
+		if token != "" {
+			joined = strings.ReplaceAll(joined, token, "<JWT>")
+		}
+		out[key] = joined
+	}
+	return out
 }
 
 // buildAPIRequest 用 masked=true 生成打码的请求预览，masked=false 生成实际请求。
@@ -462,10 +681,15 @@ func buildAPIRequest(p Portal, a PortalAPI, token string, masked bool) (string, 
 		"{thirdType}", url.PathEscape(thirdType),
 		"{tenantId}", url.PathEscape(tenantID),
 	).Replace(strings.TrimSpace(a.Path))
-	endpoint := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/") + "/" + strings.TrimLeft(path, "/")
+	// 实际接口地址 = 接口级 host 覆盖（若有）或实例 base_url + 实际路径。
+	baseURL := strings.TrimSpace(a.BaseURL)
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(p.BaseURL)
+	}
+	endpoint := strings.TrimRight(baseURL, "/") + "/" + strings.TrimLeft(path, "/")
 	parsed, err := url.Parse(endpoint)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", "", nil, "", fmt.Errorf("实例服务地址不合法")
+		return "", "", nil, "", fmt.Errorf("实际接口地址不合法")
 	}
 
 	rawHeaders := make(map[string]string)

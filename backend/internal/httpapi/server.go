@@ -2,53 +2,66 @@
 package httpapi
 
 import (
+	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/go-tab/whotoken/backend/internal/logging"
 	"github.com/go-tab/whotoken/backend/internal/portal"
+	"github.com/go-tab/whotoken/backend/internal/scripts"
 )
 
 type Server struct {
 	limiter *ipLimiter
+	scripts *scripts.Engine
+	debug   bool
 }
 
 // New 构造 HTTP handler。当前 WhoToken 是内部工具，不启用自身鉴权。
 // webDir 非空且目录存在时从磁盘提供静态页（部署包形态），否则回退内嵌 FS。
 func New(webFS fs.FS, webDir string) http.Handler {
-	s := &Server{limiter: newIPLimiter()}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+	s := &Server{limiter: newIPLimiter(), scripts: scripts.NewEngine(), debug: debugLoggingEnabled()}
+	apiMux := http.NewServeMux()
+	apiMux.HandleFunc("GET /whotoken/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("GET /v1/portals", s.listPortals)
-	mux.HandleFunc("POST /v1/portals", s.createPortal)
-	mux.HandleFunc("PUT /v1/portals/{name}", s.updatePortal)
-	mux.HandleFunc("DELETE /v1/portals/{name}", s.deletePortal)
-	mux.HandleFunc("GET /v1/portals/{name}/apis", s.listAPIs)
-	mux.HandleFunc("POST /v1/portals/{name}/apis", s.createAPI)
-	mux.HandleFunc("PUT /v1/portals/{name}/apis/{api}", s.updateAPI)
-	mux.HandleFunc("DELETE /v1/portals/{name}/apis/{api}", s.deleteAPI)
-	mux.HandleFunc("POST /v1/portals/{name}/apis/{api}/debug", s.debugAPI)
-	mux.HandleFunc("POST /v1/introspect", s.introspect)
+	apiMux.HandleFunc("GET /whotoken/v1/portals", s.listPortals)
+	apiMux.HandleFunc("POST /whotoken/v1/portals", s.createPortal)
+	apiMux.HandleFunc("PUT /whotoken/v1/portals/{name}", s.updatePortal)
+	apiMux.HandleFunc("DELETE /whotoken/v1/portals/{name}", s.deletePortal)
+	apiMux.HandleFunc("GET /whotoken/v1/portals/{name}/apis", s.listAPIs)
+	apiMux.HandleFunc("POST /whotoken/v1/portals/{name}/apis", s.createAPI)
+	apiMux.HandleFunc("PUT /whotoken/v1/portals/{name}/apis/{api}", s.updateAPI)
+	apiMux.HandleFunc("DELETE /whotoken/v1/portals/{name}/apis/{api}", s.deleteAPI)
+	apiMux.HandleFunc("POST /whotoken/v1/portals/{name}/apis/template", s.applyTemplate)
+	apiMux.HandleFunc("POST /whotoken/v1/portals/{name}/apis/{api}/debug", s.debugAPI)
+	// 调试台暂存的门户令牌：按实例存本地库，默认 7 天（令牌 exp 更早则按 exp）。
+	apiMux.HandleFunc("GET /whotoken/v1/portals/{name}/debug-token", s.getDebugToken)
+	apiMux.HandleFunc("PUT /whotoken/v1/portals/{name}/debug-token", s.saveDebugToken)
+	apiMux.HandleFunc("POST /whotoken/v1/scripts/validate", s.validateScripts)
+	apiMux.HandleFunc("POST /whotoken/v1/introspect", s.introspect)
+	apiMux.HandleFunc("POST /whotoken/v1/aggregate", s.aggregate)
 
 	var staticFS fs.FS
 	if webDir != "" {
 		if info, err := os.Stat(webDir); err == nil && info.IsDir() {
-			log.Printf("web static from disk: %s -> /whotoken/", webDir)
+			logging.Infof("web static from disk: %s -> /whotoken/", webDir)
 			staticFS = os.DirFS(webDir)
 		} else {
-			log.Printf("web static dir %q 不存在，回退内嵌资源", webDir)
+			logging.Infof("web static dir %q 不存在，回退内嵌资源", webDir)
 		}
 	}
 	if staticFS == nil && webFS != nil {
@@ -56,10 +69,92 @@ func New(webFS fs.FS, webDir string) http.Handler {
 			staticFS = sub
 		}
 	}
+	// 所有路由都显式带 /whotoken 基座；根路径不暴露任何 API，避免共享服务器上的路由污染。
 	if staticFS != nil {
-		mountWeb(mux, staticFS)
+		mountWeb(apiMux, staticFS)
 	}
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.Header.Get(portal.RequestIDHeader)
+		if !requestIDPattern.MatchString(id) {
+			id = newRequestID()
+		}
+		gtabTraceID := r.Header.Get(portal.GTabTraceIDHeader)
+		if !gtabTraceIDPattern.MatchString(gtabTraceID) {
+			gtabTraceID = ""
+		}
+		w.Header().Set(portal.RequestIDHeader, id)
+		if gtabTraceID != "" {
+			w.Header().Set(portal.GTabTraceIDHeader, gtabTraceID)
+		}
+		ctx := portal.WithGTabTraceID(portal.WithRequestID(r.Context(), id), gtabTraceID)
+		recorder := &statusRecorder{ResponseWriter: w}
+		start := time.Now()
+		apiMux.ServeHTTP(recorder, r.WithContext(ctx))
+		status := recorder.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		if s.debug {
+			logging.Accessf("level=debug %s event=http_access method=%s path=%s status=%d elapsed_ms=%d",
+				traceLogFields(ctx), r.Method, r.URL.Path, status, time.Since(start).Milliseconds())
+		}
+	})
+}
+
+// 与宿主同口径：单请求 ID 合法值原样透传，缺失/非法时本地生成并回写；
+// 会话级 ID 只接受合法值，缺失或非法时直接不回写、不生成替代值。
+var (
+	requestIDPattern   = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+	gtabTraceIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
+)
+
+// traceLogFields 统一拼出日志前缀；没有会话链路 ID 时与原来的 request_id=... 完全一致。
+func traceLogFields(ctx context.Context) string {
+	fields := "request_id=" + portal.RequestIDFromContext(ctx)
+	if id := portal.GTabTraceIDFromContext(ctx); id != "" {
+		fields += " gtab_trace_id=" + id
+	}
+	return fields
+}
+
+// statusRecorder 只记录首个响应状态；Unwrap 保留底层 ResponseWriter 的可选能力。
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusRecorder) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusRecorder) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func newRequestID() string {
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return "req-fallback"
+	}
+	return hex.EncodeToString(buf)
+}
+
+func debugLoggingEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("WHOTOKEN_DEBUG"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+// logDebug 只在 WHOTOKEN_DEBUG=1 时输出一行结构化日志；detail 中不得含令牌明文。
+func (s *Server) logDebug(ctx context.Context, event, detail string) {
+	if !s.debug {
+		return
+	}
+	logging.Debugf("level=debug %s event=%s %s", traceLogFields(ctx), event, detail)
 }
 
 func mountWeb(mux *http.ServeMux, staticFS fs.FS) {
@@ -80,7 +175,7 @@ func mountWeb(mux *http.ServeMux, staticFS fs.FS) {
 	})
 }
 
-// isPortalDetailPath 判断是否为单实例详情页路由；静态资源仍交给 FileServer。
+// isPortalDetailPath 判断是否为前端子页面路由；静态资源仍交给 FileServer。
 func isPortalDetailPath(path string) bool {
 	clean := strings.TrimPrefix(path, "/")
 	return clean == "portals" || strings.HasPrefix(clean, "portals/")
@@ -128,7 +223,7 @@ func portalView(p portal.Portal) map[string]any {
 	return map[string]any{
 		"name": p.Name, "display_name": p.DisplayName, "category": p.Category, "kind": p.Kind,
 		"source": p.Source, "enabled": p.Enabled,
-		"base_url": p.BaseURL, "introspect_path": p.IntrospectPath,
+		"base_url": p.BaseURL, "introspect_path": p.IntrospectPath, "token_sources": p.TokenSources,
 		"third_type": p.ThirdType, "tenant_id": p.TenantID,
 		"timeout_ms": p.TimeoutMS, "extra_json": p.ExtraJSON,
 	}
@@ -209,9 +304,8 @@ func (s *Server) introspect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Portal     string `json:"portal"`
-		Token      string `json:"token"`
-		JeecgToken string `json:"jeecgtoken"`
+		Portal string `json:"portal"`
+		Token  string `json:"token"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -226,19 +320,20 @@ func (s *Server) introspect(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, failure("PORTAL_UNKNOWN", "未配置该门户"))
 		return
 	}
-	token := req.Token
-	if strings.TrimSpace(token) == "" {
-		token = req.JeecgToken
-	}
+	token := strings.TrimSpace(req.Token)
 	identity, err := portal.Introspect(r.Context(), p, token)
 	if err != nil {
-		log.Printf("introspect failed portal=%s source=%s token_fp=%s err=%v", req.Portal, p.Source, fingerprint(token), err)
-		writeJSON(w, http.StatusBadGateway, failure("PORTAL_UPSTREAM_ERROR", err.Error()))
+		reason := sanitizeAggregateError(err, token)
+		logging.Errorf("level=error %s event=introspect_failed portal=%s source=%s token_fp=%s err=%q",
+			traceLogFields(r.Context()), req.Portal, p.Source, fingerprint(token), reason)
+		writeJSON(w, http.StatusBadGateway, failure("PORTAL_UPSTREAM_ERROR", reason))
 		return
 	}
 	if !identity.Valid {
-		log.Printf("introspect rejected portal=%s source=%s token_fp=%s reason=%s", req.Portal, p.Source, fingerprint(token), identity.Reason)
+		logging.Errorf("level=error %s event=introspect_rejected portal=%s source=%s token_fp=%s reason=%q",
+			traceLogFields(r.Context()), req.Portal, p.Source, fingerprint(token), maskToken(identity.Reason, token))
 	}
+	s.logDebug(r.Context(), "introspect_done", fmt.Sprintf("portal=%s valid=%t token_fp=%s", req.Portal, identity.Valid, fingerprint(token)))
 	writeJSON(w, http.StatusOK, success(identity))
 }
 

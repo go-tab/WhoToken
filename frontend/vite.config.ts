@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// 环境配置单一真源：config/environment 选中 config/environments/<env>.env。
+// 环境配置单一真源：config/environment 选中 config/environments/whotoken.<env>.conf。
 // 直接读文件，保证不经 make、直接 cd frontend && pnpm dev 时也跟随同一套配置；
 // 同名 shell 环境变量（make 会 export）优先级更高。
 function readEnvFile(file: string): Record<string, string> {
@@ -39,7 +39,7 @@ const selected = process.env.WHOTOKEN_ENV || selector.WHOTOKEN_ENV || 'local';
 if (!/^[A-Za-z0-9_-]+$/.test(selected)) {
   throw new Error(`非法环境名 ${selected}：只能包含字母、数字、下划线和连字符`);
 }
-const envFile = path.join(root, 'environments', `${selected}.env`);
+const envFile = path.join(root, 'environments', `whotoken.${selected}.conf`);
 const fileValues = readEnvFile(envFile);
 if (!existsSync(envFile)) {
   throw new Error(`环境文件不存在: ${envFile}（检查 ${path.join(root, 'environment')} 里的 WHOTOKEN_ENV）`);
@@ -65,7 +65,8 @@ const backendTarget = process.env.WHOTOKEN_LISTEN
   ? `http://${process.env.WHOTOKEN_LISTEN}`
   : `http://${host}:${portNumber('WHOTOKEN_PORT')}`;
 
-// 开发时 /v1 与 /healthz 代理到独立验真服务；构建产物交给后端 go:embed 分发。
+// 开发时 /whotoken/v1 与 /whotoken/healthz 原样代理到独立验真服务（后端同样挂在 /whotoken 基座）；
+// 构建产物交给后端 go:embed 分发，生产同样由 /whotoken 基座提供。
 // 单实例详情页是独立路径，dev server 也要兜底回 index.html。
 const detailRouteFallback: Plugin = {
   name: 'whotoken-detail-route-fallback',
@@ -88,8 +89,8 @@ export default defineConfig({
     host: webHost,
     port: portNumber('WHOTOKEN_WEB_PORT'),
     proxy: {
-      '/v1': { target: backendTarget, changeOrigin: true },
-      '/healthz': { target: backendTarget, changeOrigin: true },
+      '/whotoken/v1': { target: backendTarget, changeOrigin: true },
+      '/whotoken/healthz': { target: backendTarget, changeOrigin: true },
     },
   },
   build: {

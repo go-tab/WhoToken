@@ -1,5 +1,6 @@
 import type { Envelope } from './types';
 
+// 所有接口都挂在 /whotoken 基座下：调用方传入的 path 必须自带 /whotoken 前缀。
 interface ApiOptions {
   method?: string;
   body?: unknown;

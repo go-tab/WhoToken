@@ -5,18 +5,24 @@ WEB_STATIC := backend/internal/web/static
 PNPM ?= pnpm
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-PLATFORM ?= $(shell go env GOOS | tr '[:upper:]' '[:lower:]')-$(shell go env GOARCH | tr '[:upper:]' '[:lower:]')
+# 打包默认走 prod；make package:prod 等价，make package:test 等按环境文件生成。
+PACKAGE_ENV ?= prod
+PACKAGE_GOOS ?= linux
+PACKAGE_GOARCH ?= amd64
+PACKAGE_PLATFORM := $(PACKAGE_GOOS)-$(PACKAGE_GOARCH)
 DIST_DIR := dist
 OUTPUT_DIR := $(DIST_DIR)/output
 PACKAGE_DIR := $(DIST_DIR)/package/whotoken
-PACKAGE_NAME := whotoken-$(VERSION)-$(PLATFORM)
-PACKAGE_ARCHIVE := $(OUTPUT_DIR)/$(PACKAGE_NAME).tar.gz
+PACKAGE_NAME = whotoken-$(VERSION)-$(PACKAGE_ENV)-$(PACKAGE_PLATFORM)
+PACKAGE_ARCHIVE = $(OUTPUT_DIR)/$(PACKAGE_NAME).tar.gz
+# 递归展开：package/package:<env> 的目标级 PACKAGE_ENV 在 recipe 执行时才生效。
+PACKAGE_ENV_FILE = config/environments/whotoken.$(PACKAGE_ENV).conf
 
 # 环境配置单一真源：改 config/environment 里的 WHOTOKEN_ENV 即可切换整套端口。
 # 命令行变量（如 make air WHOTOKEN_PORT=9090）优先级最高，方便临时覆盖。
 include config/environment
 WHOTOKEN_ENV ?= local
-ENV_FILE := config/environments/$(WHOTOKEN_ENV).env
+ENV_FILE := config/environments/whotoken.$(WHOTOKEN_ENV).conf
 ifeq ($(wildcard $(ENV_FILE)),)
 $(error 环境文件不存在: $(ENV_FILE)，请检查 config/environment 里的 WHOTOKEN_ENV)
 endif
@@ -35,11 +41,15 @@ WHOTOKEN_LISTEN ?= $(WHOTOKEN_HOST):$(WHOTOKEN_PORT)
 # 本地开发默认值。WhoToken 当前是内部工具，不启用自身鉴权。
 WHOTOKEN_CONFIG ?= $(CURDIR)/backend/config/portals.d
 WHOTOKEN_DB ?= $(CURDIR)/backend/data/whotoken.db
+# 结构化访问日志与成功链路日志默认关闭，命令行 WHOTOKEN_DEBUG=1 临时打开。
+WHOTOKEN_DEBUG ?= 0
 WHOTOKEN_CONFIG := $(abspath $(WHOTOKEN_CONFIG))
 WHOTOKEN_DB := $(abspath $(WHOTOKEN_DB))
-export WHOTOKEN_ENV WHOTOKEN_HOST WHOTOKEN_PORT WHOTOKEN_WEB_PORT WHOTOKEN_LISTEN WHOTOKEN_CONFIG WHOTOKEN_DB
+# 打包时附带的数据快照；默认取当前开发库，可用 PACKAGE_DB=... 指定其它库。
+PACKAGE_DB ?= $(WHOTOKEN_DB)
+export WHOTOKEN_ENV WHOTOKEN_HOST WHOTOKEN_PORT WHOTOKEN_WEB_PORT WHOTOKEN_LISTEN WHOTOKEN_CONFIG WHOTOKEN_DB WHOTOKEN_DEBUG
 
-.PHONY: all env air dev build build-web package run test check tidy clean
+.PHONY: all env air dev build build-web package package-env run test check tidy clean
 
 all: check build
 
@@ -49,6 +59,7 @@ env:
 	@echo "后端: $(WHOTOKEN_LISTEN)"
 	@echo "调试台: http://$(WHOTOKEN_HOST):$(WHOTOKEN_WEB_PORT)/whotoken/"
 	@echo "配置库: $(WHOTOKEN_DB)"
+	@echo "日志 debug: $(WHOTOKEN_DEBUG)（1/true 打开结构化日志）"
 
 # 后端热重载：装了 air 就用 air，没有则回退 go run（保证开箱即用）。
 air:
@@ -60,7 +71,7 @@ air:
 		cd $(BACKEND_DIR) && CGO_ENABLED=0 go run ./cmd/whotokend; \
 	fi
 
-# 前端 pnpm + React dev server（端口取所选环境的 WHOTOKEN_WEB_PORT），/v1 代理到同环境后端。
+# 前端 pnpm + React dev server（端口取所选环境的 WHOTOKEN_WEB_PORT），/whotoken/v1 代理到同环境后端。
 dev:
 	cd $(FRONTEND_DIR) && $(PNPM) install && $(PNPM) dev
 
@@ -70,18 +81,55 @@ build: build-web
 build-web:
 	cd $(FRONTEND_DIR) && $(PNPM) install && $(PNPM) build
 	mkdir -p $(WEB_STATIC)
+	find $(WEB_STATIC) -mindepth 1 ! -name '.gitkeep' -exec rm -rf {} +
 	cp -R $(FRONTEND_DIR)/dist/. $(WEB_STATIC)/
 
-# 自包含部署包：二进制、前端静态页、配置样例、环境配置、数据目录与启动脚本，解压即用。
-package: build
-	@echo "[package] $(PACKAGE_ARCHIVE)"
+# 自包含部署包（默认 prod）：单个二进制 + 单个 whotoken.conf + web/ + portals.d/ + data/ + logs/。
+# make package 等价 make package:prod；make package:test 使用 whotoken.test.conf；其它环境用 make package:<env>。
+package: PACKAGE_ENV=prod
+package: package-env
+package\:prod: PACKAGE_ENV=prod
+package\:prod: package-env
+package\:test: PACKAGE_ENV=test
+package\:test: package-env
+
+package-env: build-web
+	@test -f $(PACKAGE_ENV_FILE) || { echo "环境文件不存在: $(PACKAGE_ENV_FILE)"; exit 1; }
+	@echo "[package] env=$(PACKAGE_ENV) platform=$(PACKAGE_PLATFORM) -> $(PACKAGE_ARCHIVE)"
 	rm -rf $(PACKAGE_DIR)
-	mkdir -p $(PACKAGE_DIR)/bin $(PACKAGE_DIR)/web $(PACKAGE_DIR)/config/portals.d $(PACKAGE_DIR)/config/environments $(PACKAGE_DIR)/data $(OUTPUT_DIR)
-	cp $(APP) $(PACKAGE_DIR)/bin/$(APP)
+	mkdir -p $(PACKAGE_DIR)/bin $(PACKAGE_DIR)/web $(PACKAGE_DIR)/config/portals.d $(PACKAGE_DIR)/data $(PACKAGE_DIR)/logs $(OUTPUT_DIR)
+	GOOS=$(PACKAGE_GOOS) GOARCH=$(PACKAGE_GOARCH) CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o $(PACKAGE_DIR)/bin/$(APP) ./backend/cmd/whotokend
 	cp -R $(FRONTEND_DIR)/dist/. $(PACKAGE_DIR)/web/
 	cp $(BACKEND_DIR)/config/portals.d/example.yaml $(PACKAGE_DIR)/config/portals.d/
-	cp config/environment $(PACKAGE_DIR)/config/environment
-	cp config/environments/*.env $(PACKAGE_DIR)/config/environments/
+	@if [ -f "$(PACKAGE_DB)" ]; then \
+		echo "[package] 打包数据库快照: $(PACKAGE_DB)"; \
+		rm -f "$(PACKAGE_DIR)/data/whotoken.db"; \
+		if command -v sqlite3 >/dev/null 2>&1; then \
+			sqlite3 -cmd ".timeout 5000" "$(PACKAGE_DB)" "VACUUM INTO '$(PACKAGE_DIR)/data/whotoken.db'"; \
+		else \
+			echo "[package] 未找到 sqlite3，直接复制；请确保打包时服务已停止"; \
+			cp "$(PACKAGE_DB)" "$(PACKAGE_DIR)/data/whotoken.db"; \
+			[ -f "$(PACKAGE_DB)-wal" ] && cp "$(PACKAGE_DB)-wal" "$(PACKAGE_DIR)/data/whotoken.db-wal" || true; \
+			[ -f "$(PACKAGE_DB)-shm" ] && cp "$(PACKAGE_DB)-shm" "$(PACKAGE_DIR)/data/whotoken.db-shm" || true; \
+		fi; \
+	else \
+		echo "[package] 未找到 $(PACKAGE_DB)，data/ 保持为空"; \
+	fi
+	unset WHOTOKEN_LISTEN WHOTOKEN_HOST WHOTOKEN_PORT WHOTOKEN_WEB_PORT; \
+	set -a; . $(PACKAGE_ENV_FILE); set +a; \
+	printf '%s\n' \
+	  '# WhoToken 运行配置（部署包唯一配置文件；相对路径按本文件所在目录解析）' \
+	  "WHOTOKEN_LISTEN=$${WHOTOKEN_LISTEN:-$${WHOTOKEN_HOST}:$${WHOTOKEN_PORT}}" \
+	  'WHOTOKEN_WEB_DIR=./web' \
+	  'WHOTOKEN_CONFIG=./config/portals.d' \
+	  'WHOTOKEN_DB=./data/whotoken.db' \
+	  'WHOTOKEN_LOG_DIR=./logs' \
+	  'WHOTOKEN_SERVER_LOG=./logs/server.log' \
+	  'WHOTOKEN_ACCESS_LOG=./logs/access.log' \
+	  'WHOTOKEN_ERROR_LOG=./logs/error.log' \
+	  'WHOTOKEN_DEBUG_LOG=./logs/debug.log' \
+	  'WHOTOKEN_DEBUG=0' \
+	  > $(PACKAGE_DIR)/whotoken.conf
 	cp scripts/start.sh $(PACKAGE_DIR)/start.sh
 	cp LICENSE $(PACKAGE_DIR)/LICENSE
 	chmod +x $(PACKAGE_DIR)/bin/$(APP) $(PACKAGE_DIR)/start.sh
@@ -89,6 +137,7 @@ package: build
 	find $(PACKAGE_DIR) -name '.DS_Store' -delete
 	TAR_NO_MAC_FLAGS=""; tar --version 2>/dev/null | head -1 | grep -qi bsdtar && TAR_NO_MAC_FLAGS="--no-xattrs --no-mac-metadata"; \
 	COPYFILE_DISABLE=1 tar $$TAR_NO_MAC_FLAGS -czf $(PACKAGE_ARCHIVE) -C $(DIST_DIR)/package whotoken
+	@echo "[package] 完成：$(PACKAGE_ARCHIVE)"
 
 run:
 	cd $(BACKEND_DIR) && CGO_ENABLED=0 go run ./cmd/whotokend

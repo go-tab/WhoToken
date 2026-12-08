@@ -5,6 +5,7 @@
 package portal
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -26,22 +27,50 @@ const (
 // Portal 一个外部门户接线。
 // Category 是产品分类标签，Name 是具体实例名；Source 表示配置来源。
 type Portal struct {
-	Name           string `yaml:"name"`
-	DisplayName    string `yaml:"display_name"`
-	Category       string `yaml:"category"`
-	Enabled        bool   `yaml:"enabled"`
-	BaseURL        string `yaml:"base_url"`
-	IntrospectPath string `yaml:"introspect_path"`
-	ThirdType      string `yaml:"third_type"`
-	TenantID       string `yaml:"tenant_id"`
-	TimeoutMS      int    `yaml:"timeout_ms"`
-	Kind           string `yaml:"kind"`
-	ExtraJSON      string `yaml:"extra_json"`
-	Source         string `yaml:"-"`
+	Name           string   `yaml:"name"`
+	DisplayName    string   `yaml:"display_name"`
+	Category       string   `yaml:"category"`
+	Enabled        bool     `yaml:"enabled"`
+	BaseURL        string   `yaml:"base_url"`
+	IntrospectPath string   `yaml:"introspect_path"`
+	TokenSources   []string `yaml:"token_sources" json:"token_sources"`
+	ThirdType      string   `yaml:"third_type"`
+	TenantID       string   `yaml:"tenant_id"`
+	TimeoutMS      int      `yaml:"timeout_ms"`
+	Kind           string   `yaml:"kind"`
+	ExtraJSON      string   `yaml:"extra_json"`
+	Source         string   `yaml:"-"`
 }
 
 type Config struct {
 	Portals []Portal `yaml:"portals"`
+}
+
+const portalParamKey = "portal"
+
+var (
+	// ErrPortalParamMissing 表示原始请求里没有 portal 参数。
+	ErrPortalParamMissing = errors.New("请求缺少 portal 参数")
+	// ErrTokenMissing 表示按实例的 token_sources 没找到令牌。
+	ErrTokenMissing = errors.New("未找到约定的令牌")
+)
+
+// RequestSnapshot 是 B 转发过来的原始请求快照。
+type RequestSnapshot struct {
+	Method  string            `json:"method"`
+	URL     string            `json:"url"`
+	Path    string            `json:"path"`
+	Query   map[string]string `json:"query"`
+	Headers map[string]string `json:"headers"`
+	Cookies map[string]string `json:"cookies"`
+}
+
+// RequestResolution 是「portal 直连 + 约定令牌」的解析结果，不做任何路由分析。
+type RequestResolution struct {
+	Portal      Portal
+	Token       string
+	TokenSource string
+	StripQuery  []string
 }
 
 // LoadAll 合并 YAML 与 SQLite 配置。
@@ -164,7 +193,133 @@ func normalize(p *Portal) error {
 	if strings.TrimSpace(p.ExtraJSON) == "" {
 		p.ExtraJSON = "{}"
 	}
+	sources, err := normalizeTokenSources(p.TokenSources)
+	if err != nil {
+		return err
+	}
+	p.TokenSources = sources
 	return nil
+}
+
+func normalizeTokenSources(values []string) ([]string, error) {
+	if len(values) == 0 {
+		return []string{"query:jeecgtoken"}, nil
+	}
+	if len(values) > 8 {
+		return nil, fmt.Errorf("token_sources 最多配置 8 项")
+	}
+	out := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, raw := range values {
+		source := strings.ToLower(strings.TrimSpace(raw))
+		parts := strings.SplitN(source, ":", 2)
+		if len(parts) != 2 || parts[1] == "" {
+			return nil, fmt.Errorf("token_source %q 格式应为 query/header/cookie:名称", raw)
+		}
+		switch parts[0] {
+		case "query", "header", "cookie":
+		default:
+			return nil, fmt.Errorf("token_source %q 的来源只支持 query/header/cookie", raw)
+		}
+		if strings.ContainsAny(parts[1], " \t\r\n") {
+			return nil, fmt.Errorf("token_source %q 的名称不能含空白", raw)
+		}
+		if seen[source] {
+			continue
+		}
+		seen[source] = true
+		out = append(out, source)
+	}
+	if len(out) == 0 {
+		return []string{"query:jeecgtoken"}, nil
+	}
+	return out, nil
+}
+
+// ResolveRequest 直接按 query.portal 命中实例，再按约定的 token_sources 取令牌。
+// portal 是 A 与 C 约定好的，不需要 catalog、plan 或任何路由推测。
+func ResolveRequest(portals map[string]Portal, req RequestSnapshot) (RequestResolution, error) {
+	name := strings.TrimSpace(req.Query[portalParamKey])
+	if name == "" {
+		return RequestResolution{StripQuery: []string{portalParamKey}}, ErrPortalParamMissing
+	}
+	p, ok := portals[name]
+	if !ok || !p.Enabled {
+		return RequestResolution{StripQuery: []string{portalParamKey}}, ErrPortalParamMissing
+	}
+	token, source, err := tokenFromRequest(p, req)
+	if err != nil {
+		return RequestResolution{Portal: p, StripQuery: stripParamsFor(p)}, err
+	}
+	return RequestResolution{
+		Portal:      p,
+		Token:       token,
+		TokenSource: source,
+		StripQuery:  stripParamsFor(p),
+	}, nil
+}
+
+func tokenFromRequest(p Portal, req RequestSnapshot) (string, string, error) {
+	for _, raw := range p.TokenSources {
+		source := strings.ToLower(strings.TrimSpace(raw))
+		parts := strings.SplitN(source, ":", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		var value string
+		switch parts[0] {
+		case "query":
+			value = req.Query[parts[1]]
+		case "header":
+			value = headerValue(req.Headers, parts[1])
+		case "cookie":
+			value = req.Cookies[parts[1]]
+		}
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if len(value) > 4096 {
+			return "", "", fmt.Errorf("令牌过长")
+		}
+		return value, source, nil
+	}
+	return "", "", ErrTokenMissing
+}
+
+func stripParamsFor(p Portal) []string {
+	out := []string{portalParamKey}
+	seen := map[string]bool{portalParamKey: true}
+	for _, raw := range p.TokenSources {
+		parts := strings.SplitN(strings.ToLower(strings.TrimSpace(raw)), ":", 2)
+		if len(parts) != 2 || parts[0] != "query" || seen[parts[1]] {
+			continue
+		}
+		seen[parts[1]] = true
+		out = append(out, parts[1])
+	}
+	return out
+}
+
+func headerValue(headers map[string]string, name string) string {
+	want := strings.ToLower(name)
+	for key, value := range headers {
+		if strings.ToLower(key) == want {
+			return value
+		}
+	}
+	return ""
+}
+
+// TokenParam 返回约定给 A 的令牌参数名，供请求脚本的 ctx.token_param 与页面展示使用。
+func TokenParam(p Portal) string {
+	for _, raw := range p.TokenSources {
+		parts := strings.SplitN(strings.ToLower(strings.TrimSpace(raw)), ":", 2)
+		if len(parts) == 2 && parts[0] == "query" && parts[1] != "" {
+			return parts[1]
+		}
+	}
+	return "jeecgtoken"
 }
 
 func defaultCategory(kind string) string {

@@ -8,9 +8,42 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
+
+// 链路 ID 头：单请求 ID 与 go-tab 产品线的会话级 ID 并行透传，互不替代。
+const (
+	RequestIDHeader   = "X-Request-Id"
+	GTabTraceIDHeader = "X-Gtab-Trace-Id"
+)
+
+var (
+	requestIDValue   = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
+	gtabTraceIDValue = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
+)
+
+type traceContextKey struct{}
+
+type traceIDs struct {
+	requestID   string
+	gtabTraceID string
+}
+
+// WithTrace 把宿主的当前请求 ID 与会话级 gtab 链路 ID 放进 ctx。
+// do() 据此注入 B→C 请求头；空值或非法值直接丢弃，C 仍会自己生成单请求 ID。
+// X-gtab-token 是会话凭据，不属于链路 ID，不由本函数传给 C。
+func WithTrace(ctx context.Context, requestID, gtabTraceID string) context.Context {
+	trace := traceIDs{}
+	if requestIDValue.MatchString(requestID) {
+		trace.requestID = requestID
+	}
+	if gtabTraceIDValue.MatchString(gtabTraceID) {
+		trace.gtabTraceID = gtabTraceID
+	}
+	return context.WithValue(ctx, traceContextKey{}, trace)
+}
 
 // Client 验真服务客户端。
 // Token 为历史兼容字段：当前 WhoToken 是内部工具，不启用自身鉴权，该字段不再发送。
@@ -34,18 +67,19 @@ type Identity struct {
 
 // PortalView 已启用门户的接线摘要，不含凭据。
 type PortalView struct {
-	Name           string `json:"name"`
-	DisplayName    string `json:"display_name"`
-	Category       string `json:"category"`
-	Kind           string `json:"kind"`
-	Source         string `json:"source"`
-	Enabled        bool   `json:"enabled"`
-	BaseURL        string `json:"base_url"`
-	IntrospectPath string `json:"introspect_path"`
-	ThirdType      string `json:"third_type"`
-	TenantID       string `json:"tenant_id"`
-	TimeoutMS      int    `json:"timeout_ms"`
-	ExtraJSON      string `json:"extra_json"`
+	Name           string   `json:"name"`
+	DisplayName    string   `json:"display_name"`
+	Category       string   `json:"category"`
+	Kind           string   `json:"kind"`
+	Source         string   `json:"source"`
+	Enabled        bool     `json:"enabled"`
+	BaseURL        string   `json:"base_url"`
+	IntrospectPath string   `json:"introspect_path"`
+	TokenSources   []string `json:"token_sources"`
+	ThirdType      string   `json:"third_type"`
+	TenantID       string   `json:"tenant_id"`
+	TimeoutMS      int      `json:"timeout_ms"`
+	ExtraJSON      string   `json:"extra_json"`
 }
 
 type envelope struct {
@@ -68,6 +102,14 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (j
 		return nil, fmt.Errorf("构造请求失败: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if trace, ok := ctx.Value(traceContextKey{}).(traceIDs); ok {
+		if trace.requestID != "" {
+			req.Header.Set(RequestIDHeader, trace.requestID)
+		}
+		if trace.gtabTraceID != "" {
+			req.Header.Set(GTabTraceIDHeader, trace.gtabTraceID)
+		}
+	}
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("验真服务不可达: %w", err)
@@ -91,20 +133,76 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader) (j
 	return env.Data, nil
 }
 
-// Introspect 把门户令牌交给验真服务，返回归一身份。
-// valid=false 是门户给出的结论，不是 error。
-func (c *Client) Introspect(ctx context.Context, portal, token string) (Identity, error) {
-	payload, err := json.Marshal(map[string]string{"portal": portal, "token": token})
+// AggregateAPIResult 是按接口顺序执行后单条接口的结果，Output 是结果脚本加工后的内容。
+// RequestMethod / RequestURL / RequestHeaders / RequestBody / ResponseHeaders 是打码后的
+// 请求与响应快照（令牌为 <JWT>），上游不可达时请求侧字段也会保留，便于宿主定位目标地址。
+type AggregateAPIResult struct {
+	Name            string            `json:"name"`
+	DisplayName     string            `json:"display_name"`
+	Targets         []string          `json:"targets"`
+	Status          int               `json:"status"`
+	ElapsedMS       int64             `json:"elapsed_ms"`
+	RequestMethod   string            `json:"request_method"`
+	RequestURL      string            `json:"request_url"`
+	RequestHeaders  map[string]string `json:"request_headers"`
+	RequestBody     string            `json:"request_body"`
+	ResponseHeaders map[string]string `json:"response_headers"`
+	RequestPreview  string            `json:"request_preview"`
+	Body            string            `json:"body"`
+	Output          any               `json:"output"`
+	Truncated       bool              `json:"truncated"`
+	Error           string            `json:"error"`
+}
+
+// ForwardedRequest 是宿主复制给 C 的原始请求快照，不是代理转发。
+type ForwardedRequest struct {
+	Method  string            `json:"method,omitempty"`
+	URL     string            `json:"url,omitempty"`
+	Path    string            `json:"path,omitempty"`
+	Query   map[string]string `json:"query,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Cookies map[string]string `json:"cookies,omitempty"`
+}
+
+// AggregateResult 是 B 收到的全部内容：命中实例、约定参数、汇总字段与接口结果列表。
+type AggregateResult struct {
+	Portal struct {
+		Name        string `json:"name"`
+		DisplayName string `json:"display_name"`
+		Kind        string `json:"kind"`
+	} `json:"portal"`
+	TokenSource string               `json:"token_source"`
+	StripQuery  []string             `json:"strip_query"`
+	Identity    map[string]any       `json:"identity"`
+	APIs        []AggregateAPIResult `json:"apis"`
+}
+
+// Aggregate 提交原始请求快照；服务按 query.portal 直接命中实例，按接口顺序逐条请求并整理结果列表。宿主不解释门户语义。
+func (c *Client) Aggregate(ctx context.Context, request ForwardedRequest) (AggregateResult, error) {
+	payload, err := json.Marshal(map[string]any{"request": request})
 	if err != nil {
-		return Identity{}, err
+		return AggregateResult{}, err
 	}
-	data, err := c.do(ctx, http.MethodPost, "/v1/introspect", strings.NewReader(string(payload)))
+	data, err := c.do(ctx, http.MethodPost, "/v1/aggregate", strings.NewReader(string(payload)))
+	if err != nil {
+		return AggregateResult{}, err
+	}
+	var result AggregateResult
+	if err := json.Unmarshal(data, &result); err != nil {
+		return AggregateResult{}, fmt.Errorf("聚合响应解析失败: %w", err)
+	}
+	return result, nil
+}
+
+// IdentityFromAggregate 把聚合结果的 identity 转成常用身份结构；自定义 target 仍保留在原始 map 里。
+func IdentityFromAggregate(result AggregateResult) (Identity, error) {
+	raw, err := json.Marshal(result.Identity)
 	if err != nil {
 		return Identity{}, err
 	}
 	var identity Identity
-	if err := json.Unmarshal(data, &identity); err != nil {
-		return Identity{}, fmt.Errorf("身份响应解析失败: %w", err)
+	if err := json.Unmarshal(raw, &identity); err != nil {
+		return Identity{}, fmt.Errorf("身份字段解析失败: %w", err)
 	}
 	return identity, nil
 }

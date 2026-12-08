@@ -50,6 +50,9 @@ func (ruoyiProvider) Introspect(ctx context.Context, p Portal, token string) (Id
 		return Identity{}, fmt.Errorf("构造验真请求失败: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
+	for key, value := range TraceHeaders(ctx) {
+		req.Header.Set(key, value)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return Identity{}, fmt.Errorf("门户不可达: %w", err)

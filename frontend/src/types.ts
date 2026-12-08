@@ -1,5 +1,8 @@
 export type ConfigSource = 'yaml' | 'sqlite';
 
+// 单实例下的三个独立页面：实例配置 / 接口配置 / 调试台。
+export type PortalSection = 'instance' | 'apis' | 'debug';
+
 export interface PortalView {
   name: string;
   display_name: string;
@@ -9,6 +12,7 @@ export interface PortalView {
   enabled: boolean;
   base_url: string;
   introspect_path: string;
+  token_sources: string[];
   third_type: string;
   tenant_id: string;
   timeout_ms: number;
@@ -22,6 +26,7 @@ export interface PortalDraft {
   kind: string;
   base_url: string;
   introspect_path: string;
+  token_sources: string;
   third_type: string;
   tenant_id: string;
   timeout_ms: string;
@@ -29,16 +34,26 @@ export interface PortalDraft {
   extra_json: string;
 }
 
+// 实际接口两种模式：默认用对标接口（模板功能点）；自定义时现场改路径 / host。
+export type APIActualMode = 'reference' | 'custom';
+
+// 每条接口的两个动态环节：请求组装脚本与结果处理脚本。
+// reference_path 是模板的「对标接口」；base_url + path 是运行时的「实际接口」。
 export interface PortalAPI {
   id: number;
   portal_name: string;
   name: string;
   display_name: string;
   purpose: string;
+  targets: string[];
   method: string;
   path: string;
+  reference_path: string;
+  base_url: string;
   headers_json: string;
   body_template: string;
+  request_script: string;
+  response_script: string;
   description: string;
   enabled: boolean;
   sort_order: number;
@@ -49,10 +64,16 @@ export interface APIDraft {
   name: string;
   display_name: string;
   purpose: string;
+  targets: string;
   method: string;
   path: string;
+  reference_path: string;
+  base_url: string;
+  actual_mode: APIActualMode;
   headers_json: string;
   body_template: string;
+  request_script: string;
+  response_script: string;
   description: string;
   enabled: boolean;
   sort_order: string;
@@ -60,15 +81,43 @@ export interface APIDraft {
 
 export interface PortalAPIsData {
   portal: PortalView;
+  token_param: string;
   apis: PortalAPI[];
 }
 
-export interface DebugResult {
+// 调试台按实例暂存的门户令牌：saved=false 表示该实例没有存储；expires_at 为毫秒时间戳。
+export interface DebugTokenView {
+  saved: boolean;
+  token: string;
+  token_param: string;
+  expires_at: number;
+}
+
+// 单接口跑完的结果；output 是结果脚本加工后的内容。
+export interface APIRunResult {
+  name: string;
+  display_name: string;
+  targets: string[];
   status: number;
   elapsed_ms: number;
+  request_method: string;
+  request_url: string;
+  request_headers: Record<string, string>;
+  request_body: string;
+  response_headers: Record<string, string>;
   request_preview: string;
   body: string;
+  output: unknown;
   truncated: boolean;
+  error: string;
+}
+
+export interface AggregateResult {
+  portal: { name: string; display_name: string; kind: string } | null;
+  token_source: string;
+  strip_query: string[];
+  identity: Record<string, unknown> & Partial<Identity>;
+  apis: APIRunResult[];
 }
 
 export interface Identity {

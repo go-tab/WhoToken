@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -291,10 +292,13 @@ func TestAPIStarterAndCRUD(t *testing.T) {
 	if len(apis) != 1 || apis[0].Name != "introspect" || apis[0].Path != "/i/{token}" {
 		t.Fatalf("起始接口应只生成一条: %+v", apis)
 	}
+	if len(apis[0].Targets) == 0 || apis[0].Targets[0] != "valid" {
+		t.Fatalf("起始接口应带默认 targets: %+v", apis[0].Targets)
+	}
 
 	created, err := CreateAPI(p.Name, APIInput{
-		Name: "identity", DisplayName: "身份信息", Purpose: "身份", Method: "post",
-		Path: "/sys/user/info", HeadersJSON: `{"X-Token":"{token}"}`, Enabled: true, SortOrder: 2,
+		Name: "identity", DisplayName: "身份信息", Purpose: "身份", Targets: []string{"Username", "roles", "username"},
+		Method: "post", Path: "/sys/user/info", HeadersJSON: `{"X-Token":"{token}"}`, Enabled: true, SortOrder: 2,
 	})
 	if err != nil {
 		t.Fatalf("CreateAPI: %v", err)
@@ -302,9 +306,12 @@ func TestAPIStarterAndCRUD(t *testing.T) {
 	if created.Method != http.MethodPost || created.HeadersJSON != `{"X-Token":"{token}"}` {
 		t.Fatalf("创建结果不符: %+v", created)
 	}
+	if len(created.Targets) != 2 || created.Targets[0] != "username" || created.Targets[1] != "roles" {
+		t.Fatalf("targets 未归一化去重: %+v", created.Targets)
+	}
 
 	updated, err := UpdateAPI(p.Name, "identity", APIInput{
-		DisplayName: "身份信息改", Purpose: "身份", Method: http.MethodPut,
+		DisplayName: "身份信息改", Purpose: "身份", Targets: []string{"realname"}, Method: http.MethodPut,
 		Path: "/sys/user/info/v2", Enabled: false, SortOrder: 3,
 	})
 	if err != nil {
@@ -312,6 +319,9 @@ func TestAPIStarterAndCRUD(t *testing.T) {
 	}
 	if updated.Method != http.MethodPut || updated.Enabled || updated.SortOrder != 3 {
 		t.Fatalf("更新结果不符: %+v", updated)
+	}
+	if len(updated.Targets) != 1 || updated.Targets[0] != "realname" {
+		t.Fatalf("targets 更新未持久化: %+v", updated.Targets)
 	}
 	if got, err := GetAPI(p.Name, "identity"); err != nil || got.DisplayName != "身份信息改" {
 		t.Fatalf("更新未持久化: %+v %v", got, err)
@@ -341,6 +351,8 @@ func TestAPIValidation(t *testing.T) {
 		{Name: "ok", Method: http.MethodGet, Path: "http://evil.example/x"},
 		{Name: "ok", Method: "TRACE", Path: "/x"},
 		{Name: "ok", Method: http.MethodGet, Path: "/x", HeadersJSON: `{"X":1}`},
+		{Name: "ok", Method: http.MethodGet, Path: "/x", Targets: []string{"Bad Target"}},
+		{Name: "ok", Method: http.MethodGet, Path: "/x", Targets: []string{"apis"}},
 	} {
 		if _, err := CreateAPI("demo", bad); err == nil {
 			t.Fatalf("非法接口应被拒绝: %+v", bad)
@@ -353,6 +365,8 @@ func TestInvokeAPIMasksToken(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		gotTokenHeader = r.Header.Get("X-Token")
+		// 上游故意把令牌回显在响应头里，验证返回给调试台前也会被抹掉。
+		w.Header().Set("X-Echo-Token", "Bearer aaa.bbb.ccc")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer srv.Close()
@@ -375,8 +389,57 @@ func TestInvokeAPIMasksToken(t *testing.T) {
 	if !strings.Contains(result.RequestPreview, "<JWT>") || strings.Contains(result.RequestPreview, "aaa.bbb.ccc") {
 		t.Fatalf("请求预览必须给令牌打码: %q", result.RequestPreview)
 	}
+
+	// 调试台四个 tab 依赖的结构化字段：请求信息、请求头、返回头都得是打码后的内容。
+	if result.RequestMethod != http.MethodGet {
+		t.Fatalf("请求方法不符: %q", result.RequestMethod)
+	}
+	if !strings.Contains(result.RequestURL, "<JWT>") || strings.Contains(result.RequestURL, "aaa.bbb.ccc") {
+		t.Fatalf("请求地址必须打码: %q", result.RequestURL)
+	}
+	if result.RequestHeaders["X-Token"] != "<JWT>" {
+		t.Fatalf("请求头必须打码: %+v", result.RequestHeaders)
+	}
+	if result.ResponseHeaders["X-Echo-Token"] != "Bearer <JWT>" {
+		t.Fatalf("响应头里的令牌必须打码: %+v", result.ResponseHeaders)
+	}
+	snapshot := result.RequestURL + result.RequestBody + result.RequestPreview
+	for key, value := range result.RequestHeaders {
+		snapshot += key + value
+	}
+	for key, value := range result.ResponseHeaders {
+		snapshot += key + value
+	}
+	if strings.Contains(snapshot, "aaa.bbb.ccc") {
+		t.Fatalf("结构化请求/响应信息泄漏了令牌: %q", snapshot)
+	}
 	if _, err := InvokeAPI(context.Background(), p, PortalAPI{Method: http.MethodGet, Path: "http://evil.example/{token}"}, "aaa.bbb.ccc"); err == nil {
 		t.Fatal("绝对地址接口应被拒绝")
+	}
+}
+
+// 上游不可达时也要把「请求信息 / 请求头」带回来，失败的接口在调试台不能是黑箱。
+func TestInvokeAPIReturnsRequestInfoOnUpstreamError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	p := Portal{Name: "demo", BaseURL: srv.URL, TimeoutMS: 1000}
+	srv.Close()
+
+	a := PortalAPI{Method: http.MethodGet, Path: "/i/{token}", HeadersJSON: `{"X-Token":"{token}"}`}
+	result, err := InvokeAPI(context.Background(), p, a, "aaa.bbb.ccc")
+	if err == nil {
+		t.Fatal("上游不可达时应返回错误")
+	}
+	if result.RequestMethod != http.MethodGet || !strings.Contains(result.RequestURL, "<JWT>") {
+		t.Fatalf("错误路径应带回打码后的请求地址: %+v", result)
+	}
+	if result.RequestHeaders["X-Token"] != "<JWT>" || !strings.Contains(result.RequestPreview, "<JWT>") {
+		t.Fatalf("错误路径应带回打码后的请求头与预览: %+v", result)
+	}
+	if result.ResponseHeaders == nil {
+		t.Fatal("响应头字段应是对象，不能是 null")
+	}
+	if strings.Contains(result.RequestURL+result.RequestPreview+err.Error(), "aaa.bbb.ccc") {
+		t.Fatalf("错误信息泄漏令牌: %+v / %v", result, err)
 	}
 }
 
@@ -467,5 +530,102 @@ func TestRenamePortalAndAPI(t *testing.T) {
 		Name: "introspect", Method: http.MethodGet, Path: "/x", Enabled: true,
 	}); err == nil {
 		t.Fatal("接口改名到已有标识应被拒绝")
+	}
+}
+
+func TestResolveRequestTokenSources(t *testing.T) {
+	p := Portal{
+		Name: "demo", Kind: KindJeecg, BaseURL: "http://127.0.0.1:8080",
+		IntrospectPath: "/i/{token}", Enabled: true,
+	}
+	if err := normalize(&p); err != nil {
+		t.Fatalf("normalize: %v", err)
+	}
+	if len(p.TokenSources) != 1 || p.TokenSources[0] != "query:jeecgtoken" {
+		t.Fatalf("默认 token_sources 不符: %+v", p.TokenSources)
+	}
+	portals := map[string]Portal{"demo": p}
+
+	req := RequestSnapshot{
+		Query:   map[string]string{"portal": "demo", "jeecgtoken": "aaa.bbb.ccc"},
+		Headers: map[string]string{"X-Access-Token": "header-token"},
+	}
+	res, err := ResolveRequest(portals, req)
+	if err != nil || res.Token != "aaa.bbb.ccc" || res.TokenSource != "query:jeecgtoken" {
+		t.Fatalf("query 解析不符: %+v %v", res, err)
+	}
+	if len(res.StripQuery) != 2 || res.StripQuery[0] != "portal" || res.StripQuery[1] != "jeecgtoken" {
+		t.Fatalf("strip_query 不符: %+v", res.StripQuery)
+	}
+
+	p.TokenSources = []string{" header:X-Access-Token ", "query:jeecgtoken"}
+	portals["demo"] = p
+	res, err = ResolveRequest(portals, req)
+	if err != nil || res.Token != "header-token" || res.TokenSource != "header:x-access-token" {
+		t.Fatalf("header 优先解析不符: %+v %v", res, err)
+	}
+
+	p.TokenSources = []string{"cookie:jeecgtoken"}
+	portals["demo"] = p
+	req.Cookies = map[string]string{"jeecgtoken": "cookie-token"}
+	res, err = ResolveRequest(portals, req)
+	if err != nil || res.Token != "cookie-token" {
+		t.Fatalf("cookie 解析不符: %+v %v", res, err)
+	}
+
+	if _, err := ResolveRequest(portals, RequestSnapshot{Query: map[string]string{"jeecgtoken": "x"}}); !errors.Is(err, ErrPortalParamMissing) {
+		t.Fatalf("缺少 portal 应返回 ErrPortalParamMissing: %v", err)
+	}
+	if _, err := ResolveRequest(portals, RequestSnapshot{Query: map[string]string{"portal": "demo"}}); !errors.Is(err, ErrTokenMissing) {
+		t.Fatalf("缺少令牌应返回 ErrTokenMissing: %v", err)
+	}
+	if _, err := normalizeTokenSources([]string{"body:token"}); err == nil {
+		t.Fatal("非法 token_source 应被拒绝")
+	}
+}
+
+// 旧库没有两段脚本字段：启动时应补列并回填默认脚本，接口仍可读取。
+func TestScriptColumnsMigration(t *testing.T) {
+	t.Setenv(envConfigKey, t.TempDir())
+	path := setTestDB(t)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	oldSchema := `CREATE TABLE portal_apis (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		portal_name TEXT NOT NULL, name TEXT NOT NULL, display_name TEXT NOT NULL DEFAULT '',
+		purpose TEXT NOT NULL DEFAULT '', targets TEXT NOT NULL DEFAULT '[]',
+		method TEXT NOT NULL DEFAULT 'GET', path TEXT NOT NULL DEFAULT '',
+		headers_json TEXT NOT NULL DEFAULT '{}', body_template TEXT NOT NULL DEFAULT '',
+		description TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
+		sort_order INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
+		UNIQUE(portal_name, name)
+	)`
+	if _, err := db.Exec(oldSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO portal_apis
+		(portal_name, name, method, path, headers_json, updated_at)
+		VALUES ('demo', 'introspect', 'GET', '/i/{token}', '{}', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+
+	migrated, err := openDB()
+	if err != nil {
+		t.Fatalf("迁移后打开数据库失败: %v", err)
+	}
+	_ = migrated.Close()
+
+	apis, err := ListAPIs("demo")
+	if err != nil {
+		t.Fatalf("迁移后读取接口失败: %v", err)
+	}
+	if len(apis) != 1 || apis[0].RequestScript == "" || apis[0].ResponseScript == "" {
+		t.Fatalf("旧接口应补上两段默认脚本: %+v", apis)
+	}
+	if !strings.Contains(apis[0].RequestScript, "function build") || !strings.Contains(apis[0].ResponseScript, "function handle") {
+		t.Fatalf("回填脚本内容不符: %+v", apis[0])
 	}
 }

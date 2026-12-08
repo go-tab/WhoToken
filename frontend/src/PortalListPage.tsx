@@ -21,6 +21,7 @@ function emptyDraft(): PortalDraft {
     kind: 'jeecg',
     base_url: '',
     introspect_path: '/sys/thirdLogin/getLoginUser/{token}/{thirdType}/{tenantId}',
+    token_sources: 'query:jeecgtoken',
     third_type: '',
     tenant_id: '',
     timeout_ms: '5000',
@@ -29,7 +30,8 @@ function emptyDraft(): PortalDraft {
   };
 }
 
-function draftFromPortal(portal: PortalView): PortalDraft {
+// 详情页也复用这一份转换，保证实例信息编辑字段与清单页完全一致。
+export function draftFromPortal(portal: PortalView): PortalDraft {
   return {
     name: portal.name,
     display_name: portal.display_name,
@@ -37,6 +39,7 @@ function draftFromPortal(portal: PortalView): PortalDraft {
     kind: portal.kind,
     base_url: portal.base_url,
     introspect_path: portal.introspect_path,
+    token_sources: portal.token_sources.join(', '),
     third_type: portal.third_type,
     tenant_id: portal.tenant_id,
     timeout_ms: String(portal.timeout_ms),
@@ -59,7 +62,7 @@ export default function PortalListPage({ onOpen, onPortalsChanged }: Props) {
     setStatus('载入中…');
     setGlobalError('');
     try {
-      const data = await api<PortalsData>('/v1/portals');
+      const data = await api<PortalsData>('/whotoken/v1/portals');
       setPortals(data.portals);
       setStatus(data.portals.length ? `已载入 ${data.portals.length} 个实例` : '还没有配置');
     } catch (err) {
@@ -87,13 +90,17 @@ export default function PortalListPage({ onOpen, onPortalsChanged }: Props) {
     setSaving(true);
     setGlobalError('');
     try {
-      const body = { ...draft, timeout_ms: Number(draft.timeout_ms) || 5000 };
+      const tokenSources = draft.token_sources
+        .split(/[,，\s]+/)
+        .map((item) => item.trim().toLowerCase())
+        .filter(Boolean);
+      const body = { ...draft, token_sources: tokenSources, timeout_ms: Number(draft.timeout_ms) || 5000 };
       if (draftOriginalName && draftSource !== 'yaml') {
         // 自定义实例走 PUT；请求体 name 不同即改名，后端会一并迁移该实例的接口。
-        await api<PortalView>(`/v1/portals/${encodeURIComponent(draftOriginalName)}`, { method: 'PUT', body });
+        await api<PortalView>(`/whotoken/v1/portals/${encodeURIComponent(draftOriginalName)}`, { method: 'PUT', body });
       } else {
         // 新增，或基于默认实例另存：同名覆盖默认配置，改名则生成新实例，默认 YAML 文件不动。
-        await api<PortalView>('/v1/portals', { method: 'POST', body });
+        await api<PortalView>('/whotoken/v1/portals', { method: 'POST', body });
       }
       clearDraft();
       await loadPortals();
@@ -109,7 +116,7 @@ export default function PortalListPage({ onOpen, onPortalsChanged }: Props) {
     if (!window.confirm(`删除自定义配置「${name}」？若为同名覆盖，删除后默认配置会重新生效。`)) return;
     setGlobalError('');
     try {
-      await api(`/v1/portals/${encodeURIComponent(name)}`, { method: 'DELETE' });
+      await api(`/whotoken/v1/portals/${encodeURIComponent(name)}`, { method: 'DELETE' });
       await loadPortals();
       onPortalsChanged?.();
     } catch (err) {
@@ -232,6 +239,14 @@ export default function PortalListPage({ onOpen, onPortalsChanged }: Props) {
             <label className="wide-field">验真路径
               <input value={draft.introspect_path} onChange={(event) => updateDraft('introspect_path', event.target.value)} />
             </label>
+            <label className="wide-field">令牌解析来源 token_sources
+              <input
+                value={draft.token_sources}
+                onChange={(event) => updateDraft('token_sources', event.target.value)}
+                placeholder="query:jeecgtoken, header:X-Access-Token, cookie:jeecgtoken"
+              />
+            </label>
+            <p className="hint wide-field">聚合接口按此顺序从原始请求的 query / header / cookie 中取令牌。</p>
             <label>thirdType
               <input value={draft.third_type} onChange={(event) => updateDraft('third_type', event.target.value)} />
             </label>

@@ -1,547 +1,219 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
-import type { APIDraft, ConfigSource, DebugResult, Identity, PortalAPI, PortalAPIsData, PortalView } from './types';
+import { draftFromPortal } from './PortalListPage';
+import { portalBodyFrom, sourceLabel, tokenParamOf } from './portalShared';
+import type { PortalDraft, PortalSection, PortalView } from './types';
 
 interface Props {
   portalName: string;
-  onBack: () => void;
+  onPortalRenamed?: (name: string) => void;
+  onGoSection?: (section: PortalSection, query?: Record<string, string>) => void;
 }
 
-interface FlowStep {
-  title: string;
-  detail: string;
-}
-
-interface PortalFlow {
-  label: string;
-  intro: string;
-  steps: FlowStep[];
-}
-
-const FLOWS: Record<string, PortalFlow> = {
-  jeecg: {
-    label: 'JeecgBoot 令牌验真',
-    intro: 'JeecgBoot 把登录态放在 JWT 里；WhoToken 把 JWT 放进门户验真路径，让门户自己判定这个令牌是谁。',
-    steps: [
-      { title: '读取服务地址', detail: '从配置清单拿到服务地址与验真路径；默认配置只读，自定义配置可编辑。' },
-      { title: '填充路径占位符', detail: '用 URL 转义后的 token、thirdType、tenantId 替换 {token}、{thirdType}、{tenantId}。' },
-      { title: '后端发起 GET', detail: 'WhoToken 后端带超时请求 JeecgBoot；令牌只用于本次请求，不写入日志。' },
-      { title: '解析响应并归一', detail: 'success/code 决定令牌是否有效，userInfo 映射为 username、realname、orgCode、departIds、roles。' },
-    ],
-  },
-  ruoyi: {
-    label: 'RuoYi Bearer 验真',
-    intro: 'RuoYi 的令牌不进 URL，而是放在 Authorization 请求头里调用 /getInfo。',
-    steps: [
-      { title: '读取服务地址', detail: '从 base_url 拼接验真路径；RuoYi 默认路径是 /getInfo。' },
-      { title: '设置 Bearer 头', detail: '把门户令牌放进 Authorization: Bearer <JWT>，不拼到 URL 里。' },
-      { title: '后端发起 GET', detail: 'WhoToken 后端带超时请求 RuoYi；令牌不会出现在页面地址或日志里。' },
-      { title: '解析响应并归一', detail: 'code 决定有效性，user.userName、nickName、dept、roles 映射为统一身份字段。' },
-    ],
-  },
-};
-
-const FALLBACK_FLOW: PortalFlow = {
-  label: '通用验真',
-  intro: '当前处理方式还没有专属流程说明，页面按服务端插件的默认行为展示。',
-  steps: [
-    { title: '读取平台配置', detail: '平台清单来自配置清单；具体请求方式由服务端对应插件决定。' },
-    { title: '提交令牌', detail: '令牌通过 POST /v1/introspect 交给 WhoToken 后端，不在浏览器直接请求门户。' },
-    { title: '查看结果', detail: '后端返回归一身份；valid=false 时 reason 说明门户为什么拒绝。' },
-  ],
-};
-
-function flowFor(kind: string): PortalFlow {
-  return FLOWS[kind] || FALLBACK_FLOW;
-}
-
-function sourceLabel(source: ConfigSource): string {
-  return source === 'yaml' ? '默认' : '自定义';
-}
-
-// 选中接口以 URL 的 ?api=<接口标识> 为唯一真源：刷新、分享、前进/后退都锁定同一条接口。
-const API_QUERY_KEY = 'api';
-
-function readSelectedAPI(): string {
-  return new URLSearchParams(window.location.search).get(API_QUERY_KEY) || '';
-}
-
-// 只改地址栏，不派发 popstate；界面同步由调用方 applySelection 完成，
-// 浏览器原生前进/后退由 popstate 监听同步，避免两处互相触发。
-function writeSelectedAPI(name: string, replace: boolean): void {
-  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-  const url = new URL(window.location.href);
-  if (name) {
-    url.searchParams.set(API_QUERY_KEY, name);
-  } else {
-    url.searchParams.delete(API_QUERY_KEY);
-  }
-  const next = `${url.pathname}${url.search}${url.hash}`;
-  if (next === current) return;
-  if (replace) {
-    window.history.replaceState(null, '', next);
-  } else {
-    window.history.pushState(null, '', next);
-  }
-}
-
-function emptyAPIDraft(path: string): APIDraft {
-  return {
-    name: '',
-    display_name: '',
-    purpose: '自定义',
-    method: 'GET',
-    path,
-    headers_json: '{}',
-    body_template: '',
-    description: '',
-    enabled: true,
-    sort_order: '0',
-  };
-}
-
-function draftFromAPI(item: PortalAPI): APIDraft {
-  return {
-    name: item.name,
-    display_name: item.display_name,
-    purpose: item.purpose,
-    method: item.method,
-    path: item.path,
-    headers_json: item.headers_json,
-    body_template: item.body_template,
-    description: item.description,
-    enabled: item.enabled,
-    sort_order: String(item.sort_order),
-  };
-}
-
-function replacePlaceholders(text: string, token: string, thirdType: string, tenantId: string): string {
-  return text
-    .replace(/\{token\}/g, token)
-    .replace(/\{thirdType\}/g, thirdType)
-    .replace(/\{tenantId\}/g, tenantId);
-}
-
-function previewOf(portal: PortalView | null, draft: APIDraft): string {
-  if (!portal) return '载入实例后显示请求预览。';
-  const thirdType = portal.third_type || 'dataportal';
-  const tenantId = portal.tenant_id || '0';
-  const base = portal.base_url.replace(/\/+$/, '');
-  const path = replacePlaceholders(draft.path.trim() || '/', '<JWT>', thirdType, tenantId);
-  let text = `${draft.method} ${base}/${path.replace(/^\/+/, '')}`;
-  try {
-    const headers = JSON.parse(draft.headers_json || '{}') as Record<string, string>;
-    for (const [key, value] of Object.entries(headers).sort(([a], [b]) => a.localeCompare(b))) {
-      text += `\n${key}: ${replacePlaceholders(value, '<JWT>', thirdType, tenantId)}`;
-    }
-  } catch {
-    text += '\n（请求头不是合法的 JSON 对象，请先修正）';
-  }
-  const body = replacePlaceholders(draft.body_template, '<JWT>', thirdType, tenantId);
-  if (body) text += `\n\n${body}`;
-  return text;
-}
-
-export default function PortalDetailPage({ portalName, onBack }: Props) {
+// 独立的「实例配置」页：只管实例本身的字段，不夹带接口登记与调试内容。
+export default function PortalDetailPage({ portalName, onPortalRenamed, onGoSection }: Props) {
   const [portal, setPortal] = useState<PortalView | null>(null);
-  const [apis, setApis] = useState<PortalAPI[]>([]);
-  const [selectedName, setSelectedName] = useState(readSelectedAPI);
-  const [draft, setDraft] = useState<APIDraft | null>(null);
-  const [draftOriginalName, setDraftOriginalName] = useState('');
-  const [status, setStatus] = useState('尚未载入接口');
-  const [globalError, setGlobalError] = useState('');
+  const [portalDraft, setPortalDraft] = useState<PortalDraft | null>(null);
+  const [tokenParam, setTokenParam] = useState('jeecgtoken');
+  const [status, setStatus] = useState('尚未载入实例');
   const [saving, setSaving] = useState(false);
-  const [token, setToken] = useState('');
-  const [identity, setIdentity] = useState<Identity | null>(null);
-  const [debugResult, setDebugResult] = useState<DebugResult | null>(null);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState<'introspect' | 'debug' | ''>('');
+  const [notice, setNotice] = useState('');
 
-  // 选中态只从 URL 派生；界面同步统一走这里，避免 state 与地址栏各写一份。
-  const applySelection = useCallback((name: string, list: PortalAPI[]) => {
-    const found = list.find((item) => item.name === name) || (name ? undefined : list[0]);
-    setSelectedName(found?.name || '');
-    setDraft(found ? draftFromAPI(found) : null);
-    setDraftOriginalName(found?.name || '');
-    setIdentity(null);
-    setDebugResult(null);
-    setError('');
-  }, []);
-
-  const load = useCallback(async (preferredName?: string) => {
+  const load = useCallback(async () => {
     setStatus('载入中…');
-    setGlobalError('');
+    setError('');
     try {
-      const data = await api<PortalAPIsData>(`/v1/portals/${encodeURIComponent(portalName)}/apis`);
-      setPortal(data.portal);
-      setApis(data.apis);
-      const wanted = preferredName ?? readSelectedAPI();
-      const chosen = data.apis.find((item) => item.name === wanted) || data.apis[0];
-      const chosenName = chosen?.name || '';
-      // URL 指向不存在的接口时回退到第一条并修正地址，保证分享出去的链接始终有效。
-      writeSelectedAPI(chosenName, true);
-      applySelection(chosenName, data.apis);
-      setStatus(data.apis.length ? `已载入 ${data.apis.length} 个接口` : '还没有接口，点击「新增」创建');
+      // 用清单接口读取，避免在配置页触发起始接口的自动初始化。
+      const data = await api<{ portals: PortalView[] }>('/whotoken/v1/portals');
+      const found = data.portals.find((item) => item.name === portalName);
+      if (!found) throw new Error(`实例 ${portalName} 不存在`);
+      setPortal(found);
+      setPortalDraft(draftFromPortal(found));
+      setTokenParam(tokenParamOf(found));
+      setStatus(`已载入实例 · 来源${sourceLabel(found.source)} · ${found.enabled ? '启用' : '停用'}`);
     } catch (err) {
       setStatus('载入失败');
-      setGlobalError(err instanceof Error ? err.message : String(err));
+      setError(err instanceof Error ? err.message : String(err));
     }
-  }, [portalName, applySelection]);
+  }, [portalName]);
 
   useEffect(() => {
     void load();
-  }, [portalName, load]);
+  }, [load]);
 
-  // 浏览器前进/后退（以及 App 路由切换派发的 popstate）都按地址栏还原选中接口。
-  useEffect(() => {
-    const onChange = () => applySelection(readSelectedAPI(), apis);
-    window.addEventListener('popstate', onChange);
-    return () => window.removeEventListener('popstate', onChange);
-  }, [apis, applySelection]);
-
-  const selectAPI = (name: string) => {
-    if (!apis.some((item) => item.name === name)) return;
-    writeSelectedAPI(name, false);
-    applySelection(name, apis);
+  const updatePortalDraft = (field: keyof PortalDraft, value: string | boolean) => {
+    setPortalDraft((prev) => (prev ? ({ ...prev, [field]: value } as PortalDraft) : prev));
   };
 
-  const openCreate = () => {
-    // 新增态不选中已有接口，地址栏不带 ?api=；刷新会回到列表首条。
-    writeSelectedAPI('', false);
-    setSelectedName('');
-    setDraft(emptyAPIDraft(portal?.introspect_path || '/'));
-    setDraftOriginalName('');
-    setGlobalError('');
+  const focusInstanceHost = () => {
+    const field = document.getElementById('instance-base-url');
+    if (field instanceof HTMLInputElement) {
+      field.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      field.focus();
+      field.select();
+    }
   };
 
-  const cancelDraft = () => {
-    const first = draftOriginalName
-      ? apis.find((item) => item.name === draftOriginalName)
-      : apis[0];
-    const name = first?.name || '';
-    writeSelectedAPI(name, true);
-    applySelection(name, apis);
-  };
-
-  const updateDraft = (field: keyof APIDraft, value: string | boolean) => {
-    setDraft((prev) => (prev ? { ...prev, [field]: value } : prev));
-  };
-
-  const saveDraft = async () => {
-    if (!draft) return;
+  const savePortalDraft = async () => {
+    if (!portalDraft || !portal) return;
     setSaving(true);
-    setGlobalError('');
+    setError('');
+    setNotice('');
     try {
-      const body = { ...draft, sort_order: Number(draft.sort_order) || 0 };
-      if (draftOriginalName) {
-        await api<PortalAPI>(`/v1/portals/${encodeURIComponent(portalName)}/apis/${encodeURIComponent(draftOriginalName)}`, {
-          method: 'PUT',
-          body,
-        });
+      const body = portalBodyFrom(portalDraft);
+      if (portal.source === 'yaml') {
+        // 默认 YAML 实例只读：同名 POST 生成自定义覆盖配置，改名即另存新实例。
+        await api<PortalView>('/whotoken/v1/portals', { method: 'POST', body });
       } else {
-        await api<PortalAPI>(`/v1/portals/${encodeURIComponent(portalName)}/apis`, { method: 'POST', body });
+        await api<PortalView>(`/whotoken/v1/portals/${encodeURIComponent(portalName)}`, { method: 'PUT', body });
       }
-      await load(body.name);
+      const renamed = body.name.trim() !== portalName;
+      if (renamed) {
+        if (onPortalRenamed) {
+          onPortalRenamed(body.name.trim());
+        } else {
+          setError('实例已改名，请返回配置清单重新进入。');
+        }
+      } else {
+        setNotice('已保存实例信息 · host 与令牌参数立即生效');
+        await load();
+      }
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : String(err));
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
   };
 
-  const deleteSelected = async () => {
-    if (!draftOriginalName) return;
-    if (!window.confirm(`删除接口「${draftOriginalName}」？`)) return;
-    setGlobalError('');
-    try {
-      await api(`/v1/portals/${encodeURIComponent(portalName)}/apis/${encodeURIComponent(draftOriginalName)}`, {
-        method: 'DELETE',
-      });
-      await load();
-    } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const withToken = (): string | null => {
-    const value = token.trim();
-    if (!value) {
-      setError('请填写当前实例的令牌。');
-      return null;
-    }
-    setError('');
-    return value;
-  };
-
-  const runIntrospect = async () => {
-    const value = withToken();
-    if (!value) return;
-    setBusy('introspect');
-    setIdentity(null);
-    setDebugResult(null);
-    try {
-      const data = await api<Identity>('/v1/introspect', {
-        method: 'POST',
-        body: { portal: portalName, jeecgtoken: value },
-      });
-      setIdentity(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy('');
-    }
-  };
-
-  const runDebug = async () => {
-    const value = withToken();
-    if (!value) return;
-    if (!draftOriginalName) {
-      setError('请先保存接口，再调用所选接口。');
-      return;
-    }
-    setBusy('debug');
-    setIdentity(null);
-    setDebugResult(null);
-    try {
-      const data = await api<DebugResult>(
-        `/v1/portals/${encodeURIComponent(portalName)}/apis/${encodeURIComponent(draftOriginalName)}/debug`,
-        { method: 'POST', body: { token: value } },
-      );
-      setDebugResult(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy('');
-    }
-  };
-
-  const flow = portal ? flowFor(portal.kind) : null;
-  const preview = draft ? previewOf(portal, draft) : '';
-
   return (
     <div className="app">
       <header>
-        <h1>WhoToken 调试台</h1>
-        <p>单实例详情：左侧管理接口列表，右侧编辑接口并调试。</p>
+        <h1>实例配置 · {portal?.display_name || portalName}</h1>
+        <p>这一页只放实例本身的字段：host / base_url、令牌参数、验真路径等。接口登记在「接口配置」页，调用与结果在「调试台」。</p>
       </header>
-      <div className="layout detail-layout">
-        <aside className="sidebar">
-          <section className="side-card">
-            <div className="toolbar">
-              <button type="button" onClick={onBack}>返回清单</button>
-              <button type="button" className="primary" onClick={openCreate}>新增</button>
+
+      <section
+        className="card"
+        id="instance-editor"
+        onContextMenu={(event) => { event.preventDefault(); focusInstanceHost(); }}
+      >
+        <div className="card-heading">
+          <div>
+            <h2>实例信息与 host（可直接修改）</h2>
+            <p className="hint">服务地址 host 就在这里改：实例 <code>base_url</code> 是「对标接口模式」下所有接口的默认 host；接口也可以单独覆盖 host。</p>
+          </div>
+          <span className={`badge ${portal?.source === 'yaml' ? '' : 'ok'}`}>{portal ? sourceLabel(portal.source) : '—'}</span>
+        </div>
+        {portalDraft ? (
+          <>
+            <div className="form-grid">
+              <label>实例名（也是 portal 参数）
+                <input
+                  value={portalDraft.name}
+                  onChange={(event) => updatePortalDraft('name', event.target.value)}
+                  placeholder="tmicboot"
+                />
+              </label>
+              <label>显示名
+                <input value={portalDraft.display_name} onChange={(event) => updatePortalDraft('display_name', event.target.value)} />
+              </label>
+              <label>分类标签
+                <input value={portalDraft.category} onChange={(event) => updatePortalDraft('category', event.target.value)} />
+              </label>
+              <label>处理方式 / 模板类型
+                <input value={portalDraft.kind} onChange={(event) => updatePortalDraft('kind', event.target.value)} placeholder="jeecg / ruoyi" />
+              </label>
+              <label>超时（毫秒）
+                <input value={portalDraft.timeout_ms} onChange={(event) => updatePortalDraft('timeout_ms', event.target.value)} />
+              </label>
+              <label className="wide-field">服务地址 host / base_url
+                <input
+                  id="instance-base-url"
+                  value={portalDraft.base_url}
+                  onChange={(event) => updatePortalDraft('base_url', event.target.value)}
+                  placeholder="http://127.0.0.1:8080/jeecg-boot"
+                />
+              </label>
+              <label className="wide-field">验真路径
+                <input value={portalDraft.introspect_path} onChange={(event) => updatePortalDraft('introspect_path', event.target.value)} />
+              </label>
+              <label className="wide-field">令牌解析来源 token_sources（逗号分隔）
+                <input
+                  value={portalDraft.token_sources}
+                  onChange={(event) => updatePortalDraft('token_sources', event.target.value)}
+                  placeholder="query:tmicboot, header:X-Access-Token"
+                />
+              </label>
+              <p className="hint wide-field">第一个 <code>query:</code> 项的参数名就是 A 用的令牌参数（当前 <code>{tokenParam}</code>）；保存后立即生效。</p>
+              <label>thirdType
+                <input value={portalDraft.third_type} onChange={(event) => updatePortalDraft('third_type', event.target.value)} />
+              </label>
+              <label>tenantId
+                <input value={portalDraft.tenant_id} onChange={(event) => updatePortalDraft('tenant_id', event.target.value)} />
+              </label>
+              <label className="wide-field">扩展字段 extra_json
+                <textarea rows={2} value={portalDraft.extra_json} onChange={(event) => updatePortalDraft('extra_json', event.target.value)} />
+              </label>
+              <label className="checkbox-field">
+                <input
+                  type="checkbox"
+                  checked={portalDraft.enabled}
+                  onChange={(event) => updatePortalDraft('enabled', event.target.checked)}
+                />
+                启用该实例
+              </label>
             </div>
-            <p className="hint">{status}</p>
-            {globalError && <p className="error">{globalError}</p>}
-          </section>
-          <nav className="portal-nav">
-            <h2>接口列表</h2>
-            <p className="hint">验真、身份、组织等接口都可以新增。</p>
-            {apis.length ? (
-              <div className="api-list">
-                {apis.map((item) => (
-                  <button
-                    key={item.name}
-                    type="button"
-                    className={`api-item ${item.name === selectedName && draftOriginalName ? 'active' : ''}`}
-                    onClick={() => selectAPI(item.name)}
-                  >
-                    <span className="api-main">
-                      <span className="portal-name">
-                        <span className={`dot ${item.enabled ? 'on' : ''}`} />
-                        {item.display_name || item.name}
-                      </span>
-                      <span className="api-path">{item.method} {item.path}</span>
-                    </span>
-                    <span className="api-meta">
-                      <span className="purpose-badge">{item.purpose || '自定义'}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <p className="hint">还没有接口，点击「新增」创建一条。</p>
+            {portal?.source === 'yaml' && (
+              <p className="hint">默认（YAML）实例只读：保存会生成同名自定义覆盖配置；改名即另存为新实例，YAML 文件不变。</p>
             )}
-          </nav>
-        </aside>
-
-        <main className="content">
-          <section className="card detail-head">
-            <div className="breadcrumb">
-              <button type="button" className="link-button" onClick={onBack}>配置清单</button>
-              <span>/</span>
-              <strong>{portal?.display_name || portalName}</strong>
+            {error && <p className="error">{error}</p>}
+            {notice && <p className="notice">{notice}</p>}
+            <div className="actions actions-wide">
+              <button type="button" className="primary" disabled={saving} onClick={() => void savePortalDraft()}>
+                {saving ? '保存中…' : '保存实例信息'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPortalDraft(portal ? draftFromPortal(portal) : null);
+                  setError('');
+                  setNotice('');
+                }}
+              >
+                还原
+              </button>
+              <button type="button" onClick={() => onGoSection?.('apis')}>去接口配置</button>
+              <button type="button" onClick={() => onGoSection?.('debug')}>去调试台</button>
             </div>
-            <h2>{portal?.display_name || portalName}</h2>
-            <p className="instance-name">实例名：<code>{portalName}</code></p>
-            {portal && (
-              <dl>
-                <dt>分类</dt><dd>{portal.category || '—'}</dd>
-                <dt>处理方式</dt><dd>{portal.kind}</dd>
-                <dt>来源</dt><dd>{sourceLabel(portal.source)}</dd>
-                <dt>状态</dt><dd>{portal.enabled ? '启用' : '停用'}</dd>
-                <dt>验真基址</dt><dd>{portal.base_url || '—'}</dd>
-                <dt>验真路径</dt><dd>{portal.introspect_path || '—'}</dd>
-              </dl>
-            )}
-          </section>
+          </>
+        ) : (
+          <p className="hint">实例信息载入中…</p>
+        )}
+      </section>
 
-          {!draft ? (
-            <section className="card empty">
-              <h2>还没有选中接口</h2>
-              <p className="hint">点击左侧「新增」创建一条接口，或选择已有接口编辑与调试。</p>
-            </section>
-          ) : (
-            <>
-              <section className="card">
-                <div className="card-heading">
-                  <h2>{draftOriginalName ? `接口配置：${draftOriginalName}` : '新增接口'}</h2>
-                  <span className="hint">接口标识是同一实例内的唯一键，可修改；改名后地址栏会同步更新</span>
-                </div>
-                <div className="form-grid">
-                  <label>接口标识
-                    <input
-                      value={draft.name}
-                      onChange={(event) => updateDraft('name', event.target.value)}
-                      placeholder="introspect / identity / org"
-                    />
-                  </label>
-                  <label>显示名
-                    <input value={draft.display_name} onChange={(event) => updateDraft('display_name', event.target.value)} placeholder="令牌验真" />
-                  </label>
-                  <label>用途
-                    <input value={draft.purpose} onChange={(event) => updateDraft('purpose', event.target.value)} placeholder="验真 / 身份 / 组织" />
-                  </label>
-                  <label>请求方法
-                    <select value={draft.method} onChange={(event) => updateDraft('method', event.target.value)}>
-                      {['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].map((method) => (
-                        <option key={method} value={method}>{method}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>排序值
-                    <input value={draft.sort_order} onChange={(event) => updateDraft('sort_order', event.target.value)} />
-                  </label>
-                  <label className="wide-field">接口路径
-                    <input value={draft.path} onChange={(event) => updateDraft('path', event.target.value)} placeholder="/sys/thirdLogin/getLoginUser/{token}/{thirdType}/{tenantId}" />
-                  </label>
-                  <label className="wide-field">请求头（JSON 对象，值支持 {`{token}`} 等占位符）
-                    <textarea rows={2} value={draft.headers_json} onChange={(event) => updateDraft('headers_json', event.target.value)} />
-                  </label>
-                  <label className="wide-field">请求体模板
-                    <textarea rows={2} value={draft.body_template} onChange={(event) => updateDraft('body_template', event.target.value)} />
-                  </label>
-                  <label className="wide-field">说明
-                    <textarea rows={2} value={draft.description} onChange={(event) => updateDraft('description', event.target.value)} />
-                  </label>
-                  <label className="checkbox-field">
-                    <input
-                      type="checkbox"
-                      checked={draft.enabled}
-                      onChange={(event) => updateDraft('enabled', event.target.checked)}
-                    />
-                    启用该接口
-                  </label>
-                </div>
-                <div className="actions">
-                  <button type="button" className="primary" disabled={saving} onClick={() => void saveDraft()}>
-                    {saving ? '保存中…' : '保存接口'}
-                  </button>
-                  <button type="button" onClick={cancelDraft}>取消</button>
-                  {draftOriginalName && (
-                    <button type="button" onClick={() => void deleteSelected()}>删除接口</button>
-                  )}
-                </div>
-              </section>
-
-              <section className="card">
-                <h2>请求预览</h2>
-                <p className="hint">真正请求由 WhoToken 后端发出；JWT 已打码，不会展示明文。</p>
-                <pre className="request-preview">{preview}</pre>
-              </section>
-
-              <section className="card">
-                <h2>调试</h2>
-                <label>
-                  JWT / jeecgtoken
-                  <textarea
-                    rows={3}
-                    value={token}
-                    onChange={(event) => setToken(event.target.value)}
-                    placeholder="粘贴当前实例带出的令牌（JWT）"
-                  />
-                </label>
-                <div className="actions">
-                  <button type="button" className="primary" disabled={Boolean(busy)} onClick={() => void runIntrospect()}>
-                    {busy === 'introspect' ? '解析中…' : '解析令牌'}
-                  </button>
-                  <button type="button" disabled={Boolean(busy) || !draftOriginalName} onClick={() => void runDebug()}>
-                    {busy === 'debug' ? '调用中…' : '调用所选接口'}
-                  </button>
-                  <button type="button" onClick={() => { setToken(''); setIdentity(null); setDebugResult(null); setError(''); }}>清空</button>
-                </div>
-                <p className="hint">「解析令牌」按实例验真配置返回归一身份；「调用所选接口」返回所选外部接口的原始响应。</p>
-                {error && <p className="error">{error}</p>}
-              </section>
-
-              {(identity || debugResult) && (
-                <section className="card">
-                  <h2>解析结果</h2>
-                  {identity && (
-                    <>
-                      <p>
-                        <span className={`badge ${identity.valid ? 'ok' : 'bad'}`}>
-                          {identity.valid ? '令牌有效' : '令牌无效'}
-                        </span>
-                        {identity.valid
-                          ? [identity.username, identity.realname].filter(Boolean).join(' / ')
-                          : identity.reason || '门户判定无效'}
-                      </p>
-                      {identity.valid && (
-                        <dl>
-                          <dt>组织编码</dt><dd>{identity.org_code || '—'}</dd>
-                          <dt>组织名称</dt><dd>{identity.org_name || '—'}</dd>
-                          <dt>部门</dt><dd>{identity.depart_ids || '—'}</dd>
-                          <dt>角色</dt><dd>{(identity.roles || []).join('、') || '—'}</dd>
-                        </dl>
-                      )}
-                      <pre>{JSON.stringify(identity, null, 2)}</pre>
-                    </>
-                  )}
-                  {debugResult && (
-                    <>
-                      <p>
-                        <span className={`badge ${debugResult.status >= 200 && debugResult.status < 300 ? 'ok' : 'bad'}`}>
-                          HTTP {debugResult.status}
-                        </span>
-                        耗时 {debugResult.elapsed_ms}ms
-                        {debugResult.truncated && ' · 响应已截断'}
-                      </p>
-                      <pre>{debugResult.request_preview}</pre>
-                      <pre>{debugResult.body || '（空响应）'}</pre>
-                    </>
-                  )}
-                </section>
-              )}
-
-              {flow && (
-                <details className="card flow-card">
-                  <summary>查看 {flow.label} 的处理流程</summary>
-                  <p className="hint">{flow.intro}</p>
-                  <ol className="flow-list">
-                    {flow.steps.map((step, index) => (
-                      <li key={step.title}>
-                        <strong>{index + 1}. {step.title}</strong>
-                        <p>{step.detail}</p>
-                      </li>
-                    ))}
-                  </ol>
-                </details>
-              )}
-            </>
-          )}
-        </main>
-      </div>
+      <section className="card">
+        <div className="card-heading">
+          <div>
+            <h2>当前生效摘要（只读）</h2>
+            <p className="hint">下方内容来自服务端合并后的配置，修改请回到上面的表单。</p>
+          </div>
+          <span className="hint">{status}</span>
+        </div>
+        {portal && (
+          <dl className="summary-dl">
+            <dt>实例名</dt><dd><code>{portal.name}</code></dd>
+            <dt>来源</dt><dd>{sourceLabel(portal.source)}</dd>
+            <dt>状态</dt><dd>{portal.enabled ? '启用' : '停用'}</dd>
+            <dt>分类 / 处理方式</dt><dd>{portal.category || '—'} / {portal.kind}</dd>
+            <dt>服务地址 host</dt><dd>{portal.base_url || '—'}</dd>
+            <dt>验真路径</dt><dd>{portal.introspect_path || '—'}</dd>
+            <dt>令牌参数</dt><dd><code>{tokenParam}</code></dd>
+            <dt>令牌来源</dt><dd>{portal.token_sources.join('、') || '—'}</dd>
+          </dl>
+        )}
+        <p className="hint">右键本页卡片可直接跳到 host 输入框；接口与调试内容不放在这一页。</p>
+      </section>
     </div>
   );
 }

@@ -23,6 +23,7 @@ const (
 		kind TEXT NOT NULL DEFAULT 'jeecg',
 		base_url TEXT NOT NULL DEFAULT '',
 		introspect_path TEXT NOT NULL DEFAULT '',
+		token_sources TEXT NOT NULL DEFAULT '["query:jeecgtoken"]',
 		third_type TEXT NOT NULL DEFAULT '',
 		tenant_id TEXT NOT NULL DEFAULT '',
 		timeout_ms INTEGER NOT NULL DEFAULT 5000,
@@ -37,17 +38,18 @@ var ErrNotFound = errors.New("配置不存在")
 
 // PortalInput 是页面增删改查提交的配置字段。
 type PortalInput struct {
-	Name           string `json:"name"`
-	DisplayName    string `json:"display_name"`
-	Category       string `json:"category"`
-	Enabled        bool   `json:"enabled"`
-	Kind           string `json:"kind"`
-	BaseURL        string `json:"base_url"`
-	IntrospectPath string `json:"introspect_path"`
-	ThirdType      string `json:"third_type"`
-	TenantID       string `json:"tenant_id"`
-	TimeoutMS      int    `json:"timeout_ms"`
-	ExtraJSON      string `json:"extra_json"`
+	Name           string   `json:"name"`
+	DisplayName    string   `json:"display_name"`
+	Category       string   `json:"category"`
+	Enabled        bool     `json:"enabled"`
+	Kind           string   `json:"kind"`
+	BaseURL        string   `json:"base_url"`
+	IntrospectPath string   `json:"introspect_path"`
+	TokenSources   []string `json:"token_sources"`
+	ThirdType      string   `json:"third_type"`
+	TenantID       string   `json:"tenant_id"`
+	TimeoutMS      int      `json:"timeout_ms"`
+	ExtraJSON      string   `json:"extra_json"`
 }
 
 func dbPath() string {
@@ -75,6 +77,10 @@ func openDB() (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("连接数据库失败: %w", err)
 	}
+	if _, err := db.Exec(`PRAGMA busy_timeout = 5000`); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("设置数据库等待超时失败: %w", err)
+	}
 	if err := initSchema(db); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -83,12 +89,12 @@ func openDB() (*sql.DB, error) {
 }
 
 func initSchema(db *sql.DB) error {
-	for _, stmt := range []string{portalTableSQL, apiTableSQL, metaTableSQL, apiIndexSQL} {
+	for _, stmt := range []string{portalTableSQL, apiTableSQL, metaTableSQL, apiIndexSQL, debugTokenTableSQL} {
 		if _, err := db.Exec(stmt); err != nil {
 			return fmt.Errorf("初始化数据库失败: %w", err)
 		}
 	}
-	hasCategory, err := hasColumn(db, "category")
+	hasCategory, err := hasColumn(db, "portals", "category")
 	if err != nil {
 		return fmt.Errorf("检查数据库结构失败: %w", err)
 	}
@@ -97,11 +103,143 @@ func initSchema(db *sql.DB) error {
 			return fmt.Errorf("补充 category 字段失败: %w", err)
 		}
 	}
+	hasTokenSources, err := hasColumn(db, "portals", "token_sources")
+	if err != nil {
+		return fmt.Errorf("检查令牌解析配置失败: %w", err)
+	}
+	if !hasTokenSources {
+		if _, err := db.Exec(`ALTER TABLE portals ADD COLUMN token_sources TEXT NOT NULL DEFAULT '["query:jeecgtoken"]'`); err != nil {
+			return fmt.Errorf("补充 token_sources 字段失败: %w", err)
+		}
+	}
+	tokenMarker := "schema_token_sources_backfill_v1"
+	var tokenSeeded string
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = ?`, tokenMarker).Scan(&tokenSeeded); err == nil {
+		// 迁移已完成，避免每次打开连接都抢写锁。
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("读取 token_sources 迁移标记失败: %w", err)
+	} else {
+		tokenClaim, err := db.Exec(`INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)`, tokenMarker, nowString())
+		if err != nil {
+			return fmt.Errorf("写入 token_sources 迁移标记失败: %w", err)
+		}
+		tokenClaimed, err := tokenClaim.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("检查 token_sources 迁移标记失败: %w", err)
+		}
+		if tokenClaimed > 0 {
+			if _, err := db.Exec(
+				`UPDATE portals SET token_sources = ? WHERE token_sources = '' OR token_sources = '[]' OR token_sources IS NULL`,
+				encodeTokenSources(nil),
+			); err != nil {
+				_, _ = db.Exec(`DELETE FROM meta WHERE key = ?`, tokenMarker)
+				return fmt.Errorf("补齐 token_sources 失败: %w", err)
+			}
+		}
+	}
+	hasTargets, err := hasColumn(db, "portal_apis", "targets")
+	if err != nil {
+		return fmt.Errorf("检查接口表结构失败: %w", err)
+	}
+	if !hasTargets {
+		if _, err := db.Exec(`ALTER TABLE portal_apis ADD COLUMN targets TEXT NOT NULL DEFAULT '[]'`); err != nil {
+			return fmt.Errorf("补充 targets 字段失败: %w", err)
+		}
+	}
+	for _, column := range []string{"request_script", "response_script", "reference_path", "base_url"} {
+		exists, err := hasColumn(db, "portal_apis", column)
+		if err != nil {
+			return fmt.Errorf("检查接口脚本字段失败: %w", err)
+		}
+		if !exists {
+			stmt := "ALTER TABLE portal_apis ADD COLUMN " + column + " TEXT NOT NULL DEFAULT ''"
+			if _, err := db.Exec(stmt); err != nil {
+				return fmt.Errorf("补充 %s 字段失败: %w", column, err)
+			}
+		}
+	}
+	// 旧接口的实际路径本来就是模板标准路径，直接作为对标接口回填；不覆盖已填值。
+	var referenceSeeded string
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = ?`, "schema_reference_path_v1").Scan(&referenceSeeded); err == nil {
+		// 迁移已完成。
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("读取对标接口迁移标记失败: %w", err)
+	} else {
+		claim, err := db.Exec(`INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)`, "schema_reference_path_v1", nowString())
+		if err != nil {
+			return fmt.Errorf("写入对标接口迁移标记失败: %w", err)
+		}
+		claimed, err := claim.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("检查对标接口迁移标记失败: %w", err)
+		}
+		if claimed > 0 {
+			if _, err := db.Exec(`UPDATE portal_apis SET reference_path = path WHERE reference_path = ''`); err != nil {
+				_, _ = db.Exec(`DELETE FROM meta WHERE key = ?`, "schema_reference_path_v1")
+				return fmt.Errorf("回填对标接口失败: %w", err)
+			}
+		}
+	}
+	var scriptSeeded string
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = ?`, "schema_scripts_backfill_v1").Scan(&scriptSeeded); err == nil {
+		// 迁移已完成。
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("读取脚本迁移标记失败: %w", err)
+	} else {
+		claim, err := db.Exec(`INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)`, "schema_scripts_backfill_v1", nowString())
+		if err != nil {
+			return fmt.Errorf("写入脚本迁移标记失败: %w", err)
+		}
+		claimed, err := claim.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("检查脚本迁移标记失败: %w", err)
+		}
+		if claimed > 0 {
+			if err := backfillStarterScripts(db); err != nil {
+				_, _ = db.Exec(`DELETE FROM meta WHERE key = ?`, "schema_scripts_backfill_v1")
+				return fmt.Errorf("补齐接口脚本失败: %w", err)
+			}
+		}
+	}
+	marker := "schema_targets_backfill_v1"
+	var seeded string
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = ?`, marker).Scan(&seeded); err == nil {
+		// 迁移已完成，避免每次打开连接都抢写锁。
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("读取 targets 迁移标记失败: %w", err)
+	} else {
+		result, err := db.Exec(`INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)`, marker, nowString())
+		if err != nil {
+			return fmt.Errorf("写入 targets 迁移标记失败: %w", err)
+		}
+		claimed, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("检查 targets 迁移标记失败: %w", err)
+		}
+		if claimed > 0 {
+			if _, err := db.Exec(
+				`UPDATE portal_apis SET targets = ? WHERE name = 'introspect' AND (targets = '' OR targets = '[]' OR targets IS NULL)`,
+				encodeTargets(defaultIntrospectTargets),
+			); err != nil {
+				_, _ = db.Exec(`DELETE FROM meta WHERE key = ?`, marker)
+				return fmt.Errorf("补齐起始接口 targets 失败: %w", err)
+			}
+		}
+	}
 	return nil
 }
 
-func hasColumn(db *sql.DB, column string) (bool, error) {
-	rows, err := db.Query(`PRAGMA table_info(portals)`)
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	var query string
+	switch table {
+	case "portals":
+		query = `PRAGMA table_info(portals)`
+	case "portal_apis":
+		query = `PRAGMA table_info(portal_apis)`
+	default:
+		return false, fmt.Errorf("未知表名 %q", table)
+	}
+	rows, err := db.Query(query)
 	if err != nil {
 		return false, err
 	}
@@ -128,7 +266,7 @@ func loadSQLite() ([]Portal, error) {
 	}
 	defer db.Close()
 
-	rows, err := db.Query(`SELECT name, display_name, category, kind, base_url, introspect_path, third_type, tenant_id, timeout_ms, enabled, extra_json FROM portals`)
+	rows, err := db.Query(`SELECT name, display_name, category, kind, base_url, introspect_path, token_sources, third_type, tenant_id, timeout_ms, enabled, extra_json FROM portals`)
 	if err != nil {
 		return nil, fmt.Errorf("读取 SQLite 配置失败: %w", err)
 	}
@@ -138,12 +276,18 @@ func loadSQLite() ([]Portal, error) {
 	for rows.Next() {
 		var p Portal
 		var enabled int
+		var tokenSourcesJSON string
 		if err := rows.Scan(
-			&p.Name, &p.DisplayName, &p.Category, &p.Kind, &p.BaseURL, &p.IntrospectPath,
+			&p.Name, &p.DisplayName, &p.Category, &p.Kind, &p.BaseURL, &p.IntrospectPath, &tokenSourcesJSON,
 			&p.ThirdType, &p.TenantID, &p.TimeoutMS, &enabled, &p.ExtraJSON,
 		); err != nil {
 			return nil, fmt.Errorf("读取 SQLite 配置失败: %w", err)
 		}
+		sources, err := decodeTokenSources(tokenSourcesJSON)
+		if err != nil {
+			return nil, fmt.Errorf("读取令牌解析配置失败: %w", err)
+		}
+		p.TokenSources = sources
 		p.Enabled = enabled != 0
 		p.Source = SourceSQLite
 		p.Name = strings.TrimSpace(p.Name)
@@ -187,9 +331,9 @@ func CreatePortal(input PortalInput) (Portal, error) {
 	defer db.Close()
 
 	_, err = db.Exec(`INSERT INTO portals
-		(name, display_name, category, kind, base_url, introspect_path, third_type, tenant_id, timeout_ms, enabled, extra_json, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.Name, p.DisplayName, p.Category, p.Kind, p.BaseURL, p.IntrospectPath, p.ThirdType,
+		(name, display_name, category, kind, base_url, introspect_path, token_sources, third_type, tenant_id, timeout_ms, enabled, extra_json, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.Name, p.DisplayName, p.Category, p.Kind, p.BaseURL, p.IntrospectPath, encodeTokenSources(p.TokenSources), p.ThirdType,
 		p.TenantID, p.TimeoutMS, boolToInt(p.Enabled), p.ExtraJSON, nowString())
 	if err != nil {
 		return Portal{}, fmt.Errorf("创建配置失败: %w", err)
@@ -230,10 +374,10 @@ func UpdatePortal(name string, input PortalInput) (Portal, error) {
 	defer tx.Rollback()
 
 	result, err := tx.Exec(`UPDATE portals SET
-		name = ?, display_name = ?, category = ?, kind = ?, base_url = ?, introspect_path = ?,
+		name = ?, display_name = ?, category = ?, kind = ?, base_url = ?, introspect_path = ?, token_sources = ?,
 		third_type = ?, tenant_id = ?, timeout_ms = ?, enabled = ?, extra_json = ?, updated_at = ?
 		WHERE name = ?`,
-		p.Name, p.DisplayName, p.Category, p.Kind, p.BaseURL, p.IntrospectPath, p.ThirdType, p.TenantID,
+		p.Name, p.DisplayName, p.Category, p.Kind, p.BaseURL, p.IntrospectPath, encodeTokenSources(p.TokenSources), p.ThirdType, p.TenantID,
 		p.TimeoutMS, boolToInt(p.Enabled), p.ExtraJSON, nowString(), name)
 	if err != nil {
 		return Portal{}, fmt.Errorf("更新配置失败: %w", err)
@@ -343,6 +487,7 @@ func portalFromInput(input PortalInput, fixedName string) (Portal, error) {
 		Kind:           strings.TrimSpace(input.Kind),
 		BaseURL:        strings.TrimSpace(input.BaseURL),
 		IntrospectPath: strings.TrimSpace(input.IntrospectPath),
+		TokenSources:   input.TokenSources,
 		ThirdType:      strings.TrimSpace(input.ThirdType),
 		TenantID:       strings.TrimSpace(input.TenantID),
 		TimeoutMS:      input.TimeoutMS,
@@ -369,6 +514,30 @@ func normalizeExtraJSON(value string) (string, error) {
 		return "", fmt.Errorf("extra_json 格式错误: %w", err)
 	}
 	return string(encoded), nil
+}
+
+func encodeTokenSources(values []string) string {
+	normalized, err := normalizeTokenSources(values)
+	if err != nil {
+		normalized = []string{"query:jeecgtoken"}
+	}
+	encoded, err := json.Marshal(normalized)
+	if err != nil {
+		return `["query:jeecgtoken"]`
+	}
+	return string(encoded)
+}
+
+func decodeTokenSources(value string) ([]string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return normalizeTokenSources(nil)
+	}
+	var values []string
+	if err := json.Unmarshal([]byte(trimmed), &values); err != nil {
+		return nil, fmt.Errorf("token_sources 格式错误: %w", err)
+	}
+	return normalizeTokenSources(values)
 }
 
 func boolToInt(value bool) int {

@@ -1,4 +1,4 @@
-# 选择当前环境：只改这一行的值，再重启 make air / make dev / start.sh 即可。
-# 可选值 = config/environments/ 下的文件名（不含 .env），例如 local、dev、test。
-# 该文件与环境文件都是纯 KEY=VALUE 格式，Makefile、start.sh、vite.config.ts 读取同一份。
+# 选择当前环境：只改这一行的值，再重启 make air / make dev 即可。
+# 可选值 = config/environments/whotoken.<名字>.conf 里的 <名字>，例如 local、dev、test。
+# 开发/构建期由 Makefile 与 vite.config.ts 读取；部署包运行期只读单文件 whotoken.conf。
 WHOTOKEN_ENV=local
