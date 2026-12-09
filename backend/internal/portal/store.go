@@ -28,7 +28,11 @@ const (
 		tenant_id TEXT NOT NULL DEFAULT '',
 		timeout_ms INTEGER NOT NULL DEFAULT 5000,
 		enabled INTEGER NOT NULL DEFAULT 1,
+		tested INTEGER NOT NULL DEFAULT 1,
 		extra_json TEXT NOT NULL DEFAULT '{}',
+		account_mode TEXT NOT NULL DEFAULT 'none',
+		account_rule TEXT NOT NULL DEFAULT '',
+		account_mapping TEXT NOT NULL DEFAULT '{}',
 		updated_at TEXT NOT NULL
 	)`
 )
@@ -42,6 +46,7 @@ type PortalInput struct {
 	DisplayName    string   `json:"display_name"`
 	Category       string   `json:"category"`
 	Enabled        bool     `json:"enabled"`
+	Tested         *bool    `json:"tested"`
 	Kind           string   `json:"kind"`
 	BaseURL        string   `json:"base_url"`
 	IntrospectPath string   `json:"introspect_path"`
@@ -50,6 +55,9 @@ type PortalInput struct {
 	TenantID       string   `json:"tenant_id"`
 	TimeoutMS      int      `json:"timeout_ms"`
 	ExtraJSON      string   `json:"extra_json"`
+	AccountMode    string   `json:"account_mode"`
+	AccountRule    string   `json:"account_rule"`
+	AccountMapping string   `json:"account_mapping"`
 }
 
 func dbPath() string {
@@ -103,6 +111,22 @@ func initSchema(db *sql.DB) error {
 			return fmt.Errorf("补充 category 字段失败: %w", err)
 		}
 	}
+	// 账号对接方式相关的三列，老库直接加列即可（默认值等价于「不生成用户信息表」）。
+	for _, column := range []struct{ name, ddl string }{
+		{"account_mode", `ALTER TABLE portals ADD COLUMN account_mode TEXT NOT NULL DEFAULT 'none'`},
+		{"account_rule", `ALTER TABLE portals ADD COLUMN account_rule TEXT NOT NULL DEFAULT ''`},
+		{"account_mapping", `ALTER TABLE portals ADD COLUMN account_mapping TEXT NOT NULL DEFAULT '{}'`},
+	} {
+		exists, err := hasColumn(db, "portals", column.name)
+		if err != nil {
+			return fmt.Errorf("检查数据库结构失败: %w", err)
+		}
+		if !exists {
+			if _, err := db.Exec(column.ddl); err != nil {
+				return fmt.Errorf("补充 %s 字段失败: %w", column.name, err)
+			}
+		}
+	}
 	hasTokenSources, err := hasColumn(db, "portals", "token_sources")
 	if err != nil {
 		return fmt.Errorf("检查令牌解析配置失败: %w", err)
@@ -135,6 +159,15 @@ func initSchema(db *sql.DB) error {
 				_, _ = db.Exec(`DELETE FROM meta WHERE key = ?`, tokenMarker)
 				return fmt.Errorf("补齐 token_sources 失败: %w", err)
 			}
+		}
+	}
+	hasTested, err := hasColumn(db, "portals", "tested")
+	if err != nil {
+		return fmt.Errorf("检查联调状态字段失败: %w", err)
+	}
+	if !hasTested {
+		if _, err := db.Exec(`ALTER TABLE portals ADD COLUMN tested INTEGER NOT NULL DEFAULT 1`); err != nil {
+			return fmt.Errorf("补充 tested 字段失败: %w", err)
 		}
 	}
 	hasTargets, err := hasColumn(db, "portal_apis", "targets")
@@ -266,7 +299,7 @@ func loadSQLite() ([]Portal, error) {
 	}
 	defer db.Close()
 
-	rows, err := db.Query(`SELECT name, display_name, category, kind, base_url, introspect_path, token_sources, third_type, tenant_id, timeout_ms, enabled, extra_json FROM portals`)
+	rows, err := db.Query(`SELECT name, display_name, category, kind, base_url, introspect_path, token_sources, third_type, tenant_id, timeout_ms, enabled, tested, extra_json, account_mode, account_rule, account_mapping FROM portals`)
 	if err != nil {
 		return nil, fmt.Errorf("读取 SQLite 配置失败: %w", err)
 	}
@@ -276,10 +309,12 @@ func loadSQLite() ([]Portal, error) {
 	for rows.Next() {
 		var p Portal
 		var enabled int
+		var tested int
 		var tokenSourcesJSON string
 		if err := rows.Scan(
 			&p.Name, &p.DisplayName, &p.Category, &p.Kind, &p.BaseURL, &p.IntrospectPath, &tokenSourcesJSON,
-			&p.ThirdType, &p.TenantID, &p.TimeoutMS, &enabled, &p.ExtraJSON,
+			&p.ThirdType, &p.TenantID, &p.TimeoutMS, &enabled, &tested, &p.ExtraJSON,
+			&p.AccountMode, &p.AccountRule, &p.AccountMapping,
 		); err != nil {
 			return nil, fmt.Errorf("读取 SQLite 配置失败: %w", err)
 		}
@@ -289,6 +324,7 @@ func loadSQLite() ([]Portal, error) {
 		}
 		p.TokenSources = sources
 		p.Enabled = enabled != 0
+		p.Tested = tested != 0
 		p.Source = SourceSQLite
 		p.Name = strings.TrimSpace(p.Name)
 		p.Kind = strings.TrimSpace(p.Kind)
@@ -304,6 +340,12 @@ func loadSQLite() ([]Portal, error) {
 		}
 		if strings.TrimSpace(p.ExtraJSON) == "" {
 			p.ExtraJSON = "{}"
+		}
+		if strings.TrimSpace(p.AccountMode) == "" {
+			p.AccountMode = AccountModeNone
+		}
+		if strings.TrimSpace(p.AccountMapping) == "" {
+			p.AccountMapping = "{}"
 		}
 		if p.Enabled {
 			if err := normalize(&p); err != nil {
@@ -331,10 +373,11 @@ func CreatePortal(input PortalInput) (Portal, error) {
 	defer db.Close()
 
 	_, err = db.Exec(`INSERT INTO portals
-		(name, display_name, category, kind, base_url, introspect_path, token_sources, third_type, tenant_id, timeout_ms, enabled, extra_json, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(name, display_name, category, kind, base_url, introspect_path, token_sources, third_type, tenant_id, timeout_ms, enabled, tested, extra_json, account_mode, account_rule, account_mapping, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.Name, p.DisplayName, p.Category, p.Kind, p.BaseURL, p.IntrospectPath, encodeTokenSources(p.TokenSources), p.ThirdType,
-		p.TenantID, p.TimeoutMS, boolToInt(p.Enabled), p.ExtraJSON, nowString())
+		p.TenantID, p.TimeoutMS, boolToInt(p.Enabled), boolToInt(p.Tested), p.ExtraJSON,
+		p.AccountMode, p.AccountRule, p.AccountMapping, nowString())
 	if err != nil {
 		return Portal{}, fmt.Errorf("创建配置失败: %w", err)
 	}
@@ -375,10 +418,12 @@ func UpdatePortal(name string, input PortalInput) (Portal, error) {
 
 	result, err := tx.Exec(`UPDATE portals SET
 		name = ?, display_name = ?, category = ?, kind = ?, base_url = ?, introspect_path = ?, token_sources = ?,
-		third_type = ?, tenant_id = ?, timeout_ms = ?, enabled = ?, extra_json = ?, updated_at = ?
+		third_type = ?, tenant_id = ?, timeout_ms = ?, enabled = ?, tested = ?, extra_json = ?,
+		account_mode = ?, account_rule = ?, account_mapping = ?, updated_at = ?
 		WHERE name = ?`,
 		p.Name, p.DisplayName, p.Category, p.Kind, p.BaseURL, p.IntrospectPath, encodeTokenSources(p.TokenSources), p.ThirdType, p.TenantID,
-		p.TimeoutMS, boolToInt(p.Enabled), p.ExtraJSON, nowString(), name)
+		p.TimeoutMS, boolToInt(p.Enabled), boolToInt(p.Tested), p.ExtraJSON,
+		p.AccountMode, p.AccountRule, p.AccountMapping, nowString(), name)
 	if err != nil {
 		return Portal{}, fmt.Errorf("更新配置失败: %w", err)
 	}
@@ -479,11 +524,16 @@ func portalFromInput(input PortalInput, fixedName string) (Portal, error) {
 	if err != nil {
 		return Portal{}, err
 	}
+	tested := true
+	if input.Tested != nil {
+		tested = *input.Tested
+	}
 	p := Portal{
 		Name:           name,
 		DisplayName:    strings.TrimSpace(input.DisplayName),
 		Category:       strings.TrimSpace(input.Category),
 		Enabled:        input.Enabled,
+		Tested:         tested,
 		Kind:           strings.TrimSpace(input.Kind),
 		BaseURL:        strings.TrimSpace(input.BaseURL),
 		IntrospectPath: strings.TrimSpace(input.IntrospectPath),
@@ -492,6 +542,9 @@ func portalFromInput(input PortalInput, fixedName string) (Portal, error) {
 		TenantID:       strings.TrimSpace(input.TenantID),
 		TimeoutMS:      input.TimeoutMS,
 		ExtraJSON:      extraJSON,
+		AccountMode:    input.AccountMode,
+		AccountRule:    input.AccountRule,
+		AccountMapping: input.AccountMapping,
 		Source:         SourceSQLite,
 	}
 	if err := normalize(&p); err != nil {

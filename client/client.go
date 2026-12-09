@@ -85,6 +85,22 @@ type Verification struct {
 	Fields        map[string]FieldMeta `json:"fields"`
 }
 
+// AccountHint 是宿主的场景标注：只说明「这次要不要建本地账号」。
+// Scene 由宿主自己命名，服务不解释、不据此改变验真行为。
+type AccountHint struct {
+	Needed bool   `json:"needed,omitempty"`
+	Scene  string `json:"scene,omitempty"`
+}
+
+// UserTable 是按实例上用户配置的规则生成的用户信息表。
+// fields 的字段名由配置决定；status 为 ok 时 fields 才可用。
+type UserTable struct {
+	Status string         `json:"status"`
+	Mode   string         `json:"mode"`
+	Fields map[string]any `json:"fields"`
+	Reason string         `json:"reason"`
+}
+
 // PortalView 已启用门户的接线摘要，不含凭据。
 type PortalView struct {
 	Name           string   `json:"name"`
@@ -100,6 +116,9 @@ type PortalView struct {
 	TenantID       string   `json:"tenant_id"`
 	TimeoutMS      int      `json:"timeout_ms"`
 	ExtraJSON      string   `json:"extra_json"`
+	AccountMode    string   `json:"account_mode"`
+	AccountRule    string   `json:"account_rule"`
+	AccountMapping string   `json:"account_mapping"`
 }
 
 type envelope struct {
@@ -196,15 +215,21 @@ type AggregateResult struct {
 	Identity     map[string]any       `json:"identity"`
 	APIs         []AggregateAPIResult `json:"apis"`
 	Verification Verification         `json:"verification"`
+	UserTable    UserTable            `json:"user_table"`
 }
 
 // Aggregate 提交原始请求快照；服务按 query.portal 直接命中实例，按接口顺序逐条请求并整理结果列表。宿主不解释门户语义。
-func (c *Client) Aggregate(ctx context.Context, request ForwardedRequest) (AggregateResult, error) {
-	payload, err := json.Marshal(map[string]any{"request": request})
+// 可选的 hint 是场景标注：不传时请求体与旧版完全一致，响应里的 user_table.status 为 skipped。
+func (c *Client) Aggregate(ctx context.Context, request ForwardedRequest, hint ...AccountHint) (AggregateResult, error) {
+	payload := map[string]any{"request": request}
+	if len(hint) > 0 {
+		payload["account"] = hint[0]
+	}
+	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return AggregateResult{}, err
 	}
-	data, err := c.do(ctx, http.MethodPost, "/v1/aggregate", strings.NewReader(string(payload)))
+	data, err := c.do(ctx, http.MethodPost, "/v1/aggregate", strings.NewReader(string(encoded)))
 	if err != nil {
 		return AggregateResult{}, err
 	}

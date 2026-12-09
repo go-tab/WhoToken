@@ -1,10 +1,12 @@
 // Package portal 提供配置驱动的外部门户令牌验真（introspection）。
 //
-// 本包只回答「这个令牌是谁」，不签发任何宿主会话、不做账号映射：
+// 本包只回答「这个令牌是谁」，并按实例上用户配置的方式整理用户信息表；
+// 不签发任何宿主会话、不写宿主账号库、不判断宿主权限：
 // 目标地址、路径模板、参数来自 YAML demo 配置或 SQLite 可编辑配置。
 package portal
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -22,6 +24,11 @@ const (
 
 	SourceYAML   = "yaml"
 	SourceSQLite = "sqlite"
+
+	// 账号对接方式：默认不生成用户信息表；mapped 按字段对照表、rule 按开户规则脚本生成。
+	AccountModeNone   = "none"
+	AccountModeMapped = "mapped"
+	AccountModeRule   = "rule"
 )
 
 // Portal 一个外部门户接线。
@@ -39,11 +46,20 @@ type Portal struct {
 	TimeoutMS      int      `yaml:"timeout_ms"`
 	Kind           string   `yaml:"kind"`
 	ExtraJSON      string   `yaml:"extra_json"`
+	AccountMode    string   `yaml:"account_mode"`
+	AccountRule    string   `yaml:"account_rule"`
+	AccountMapping string   `yaml:"account_mapping"`
 	Source         string   `yaml:"-"`
+	Tested         bool     `yaml:"-" json:"tested"`
+}
+
+type portalYAML struct {
+	Portal `yaml:",inline"`
+	Tested *bool `yaml:"tested"`
 }
 
 type Config struct {
-	Portals []Portal `yaml:"portals"`
+	Portals []portalYAML `yaml:"portals"`
 }
 
 const portalParamKey = "portal"
@@ -137,8 +153,14 @@ func loadYAML() ([]Portal, error) {
 		if err := yaml.Unmarshal(data, &cfg); err != nil {
 			return nil, fmt.Errorf("%s: %w", src.tag, err)
 		}
-		for _, p := range cfg.Portals {
+		for _, item := range cfg.Portals {
+			p := item.Portal
 			p.Source = SourceYAML
+			if item.Tested == nil {
+				p.Tested = true
+			} else {
+				p.Tested = *item.Tested
+			}
 			p.Name = strings.TrimSpace(p.Name)
 			p.Kind = strings.TrimSpace(p.Kind)
 			p.Category = strings.TrimSpace(p.Category)
@@ -151,6 +173,12 @@ func loadYAML() ([]Portal, error) {
 			if strings.TrimSpace(p.ExtraJSON) == "" {
 				p.ExtraJSON = "{}"
 			}
+			if strings.TrimSpace(p.AccountMode) == "" {
+				p.AccountMode = AccountModeNone
+			}
+			if strings.TrimSpace(p.AccountMapping) == "" {
+				p.AccountMapping = "{}"
+			}
 			if p.Enabled {
 				if err := normalize(&p); err != nil {
 					return nil, fmt.Errorf("%s: portal %q: %w", src.tag, p.Name, err)
@@ -160,6 +188,23 @@ func loadYAML() ([]Portal, error) {
 		}
 	}
 	return out, nil
+}
+
+// normalizeJSONObject 把配置字符串统一成紧凑的 JSON 对象；空串视为 {}。
+func normalizeJSONObject(label, value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return "{}", nil
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(value), &parsed); err != nil {
+		return "", fmt.Errorf("%s 必须是 JSON 对象: %w", label, err)
+	}
+	encoded, err := json.Marshal(parsed)
+	if err != nil {
+		return "", fmt.Errorf("%s 格式错误: %w", label, err)
+	}
+	return string(encoded), nil
 }
 
 func normalize(p *Portal) error {
@@ -192,6 +237,23 @@ func normalize(p *Portal) error {
 	}
 	if strings.TrimSpace(p.ExtraJSON) == "" {
 		p.ExtraJSON = "{}"
+	}
+	mapping, err := normalizeJSONObject("account_mapping", p.AccountMapping)
+	if err != nil {
+		return err
+	}
+	p.AccountMapping = mapping
+	p.AccountMode = strings.ToLower(strings.TrimSpace(p.AccountMode))
+	if p.AccountMode == "" {
+		p.AccountMode = AccountModeNone
+	}
+	switch p.AccountMode {
+	case AccountModeNone, AccountModeMapped, AccountModeRule:
+	default:
+		return fmt.Errorf("account_mode 非法: %q（可用: none / mapped / rule）", p.AccountMode)
+	}
+	if len(p.AccountRule) > maxScriptBytes {
+		return fmt.Errorf("account_rule 源码最多 %d 字节", maxScriptBytes)
 	}
 	sources, err := normalizeTokenSources(p.TokenSources)
 	if err != nil {

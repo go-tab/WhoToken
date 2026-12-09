@@ -1,13 +1,13 @@
 // Package logging 把运行日志分到 server/access/error/debug 四类，路径由配置文件给出。
 //
 // 未配置日志目录（本地直接 go run）时只写 stderr，不落盘；配置了目录则同时写文件与 stderr。
+// 文件按天分片（如 server_20261208.log），并按保留天数清理超期文件。
 package logging
 
 import (
 	"io"
 	"log"
 	"os"
-	"path/filepath"
 )
 
 var (
@@ -21,8 +21,12 @@ var (
 )
 
 // Init 打开配置指定的日志文件；返回的函数用于进程退出前关闭句柄。
-func Init(serverPath, accessPath, errorPath, debugPath string, debug bool) (func(), error) {
+// retentionDays 为按天分片文件的保留天数，<=0 时按 30 天处理。
+func Init(serverPath, accessPath, errorPath, debugPath string, debug bool, retentionDays int) (func(), error) {
 	debugOn = debug
+	if retentionDays <= 0 {
+		retentionDays = defaultRetentionDays
+	}
 	closeAll := func() {
 		for _, closer := range closers {
 			_ = closer.Close()
@@ -34,17 +38,13 @@ func Init(serverPath, accessPath, errorPath, debugPath string, debug bool) (func
 		if path == "" {
 			return nil, nil
 		}
-		if dir := filepath.Dir(path); dir != "" && dir != "." {
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return nil, err
-			}
-		}
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-		if err != nil {
+		writer := newDailyWriter(path, retentionDays)
+		// 启动时先打开当天文件：目录不可写要在启动阶段就失败，而不是等第一条日志。
+		if err := writer.open(writer.now().Format("20060102")); err != nil {
 			return nil, err
 		}
-		closers = append(closers, file)
-		return file, nil
+		closers = append(closers, writer)
+		return writer, nil
 	}
 
 	serverFile, err := open(serverPath)

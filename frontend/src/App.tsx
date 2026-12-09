@@ -11,6 +11,7 @@ import type { PortalSection, PortalView, SessionView } from './types';
 import './styles.css';
 
 const BASE = '/whotoken/';
+const MANUAL_LOGIN_KEY = 'whotoken_manual_login';
 
 type Route = { page: 'list' } | { page: 'users' } | { page: 'portal'; name: string; section: PortalSection };
 
@@ -119,11 +120,11 @@ function GlobalNav({ route, portals, isAdmin, webLoginRequired, onOpen, onLogout
                 <button
                   key={portal.name}
                   type="button"
-                  title={isPortalUntested(portal.name) ? `${portal.name}（未测试，暂不可进入）` : portal.name}
-                  disabled={isPortalUntested(portal.name)}
-                  className={`nav-item ${portal.name === activeName ? 'active' : ''} ${isPortalUntested(portal.name) ? 'is-untested' : ''}`}
+                  title={isPortalUntested(portal) ? `${portal.name}（未联调，暂不可进入）` : portal.name}
+                  disabled={isPortalUntested(portal)}
+                  className={`nav-item ${portal.name === activeName ? 'active' : ''} ${isPortalUntested(portal) ? 'is-untested' : ''}`}
                   onClick={() => {
-                    if (isPortalUntested(portal.name)) return;
+                    if (isPortalUntested(portal)) return;
                     if (portal.name !== activeName) onOpen(portal.name);
                   }}
                 >
@@ -142,10 +143,9 @@ function GlobalNav({ route, portals, isAdmin, webLoginRequired, onOpen, onLogout
       </nav>
       <div className="nav-foot">
         <p>点击任意实例直达实例配置页，页面顶部可切换另外两个页面。</p>
-        {webLoginRequired ? (
-          <button type="button" className="nav-logout" onClick={onLogout}>退出登录</button>
-        ) : (
-          <p>当前为自动登录模式：每次进入都经登录页自动提交默认账户。</p>
+        <button type="button" className="nav-logout" onClick={onLogout}>退出登录 / 切换账号</button>
+        {!webLoginRequired && (
+          <p>默认自动登录；退出后可改用其他账号，管理入口仍按角色授权。</p>
         )}
       </div>
     </aside>
@@ -187,6 +187,7 @@ export default function App() {
   const [route, setRoute] = useState<Route>(readRoute);
   const [portals, setPortals] = useState<PortalView[]>([]);
   const [session, setSession] = useState<SessionView | null>(null);
+  const [manualLogin, setManualLogin] = useState(() => sessionStorage.getItem(MANUAL_LOGIN_KEY) === '1');
 
   const refreshSession = useCallback(async () => {
     try {
@@ -243,8 +244,9 @@ export default function App() {
   const orderedPortals = useMemo(() => sortPortalsForNav(portals), [portals]);
 
   const onOpen = (name: string) => {
-    // 未测试实例只保留清单里的编辑入口，不允许从导航/清单直接进入详情。
-    if (isPortalUntested(name)) return;
+    // 未联调实例只保留清单里的编辑入口，不允许从导航/清单直接进入详情。
+    const target = portals.find((item) => item.name === name);
+    if (!target || isPortalUntested(target)) return;
     go(portalPath(name, 'instance'));
   };
   const onGoSection = useCallback((section: PortalSection, query?: Record<string, string>) => {
@@ -259,6 +261,7 @@ export default function App() {
     return (
       <LoginPage
         webLoginRequired={session.web_login_required}
+        manualMode={manualLogin}
         onSuccess={(next) => {
           setSession(next);
           if (window.location.pathname.replace(/\/+$/, '') === '/whotoken/login') go(BASE);
@@ -271,6 +274,8 @@ export default function App() {
     void api('/whotoken/v1/auth/logout', { method: 'POST' })
       .catch(() => undefined)
       .finally(() => {
+        sessionStorage.setItem(MANUAL_LOGIN_KEY, '1');
+        setManualLogin(true);
         setPortals([]);
         setSession({ authenticated: false, web_login_required: session.web_login_required });
         go(BASE);

@@ -38,7 +38,7 @@ B               把 identity / apis 放进页面变量池，并清理 strip_quer
 - `POST /whotoken/v1/auth/login` 接受 `{username,password}`，成功后下发 HttpOnly cookie `whotoken_session`（有效期 12 小时）；`POST /whotoken/v1/auth/logout` 注销，`GET /whotoken/v1/auth/session` 返回当前登录态及 `web_login_required`；
 - 角色分 `admin` 与 `user`：管理员可通过 `GET/POST /whotoken/v1/users`、`PUT/DELETE /whotoken/v1/users/{username}` 新增账户、改密、改角色、启停与删除；普通用户只能使用调试台，不能管理账户或写配置；
 - 系统至少保留一个启用的管理员；账户被停用或删除后，其旧会话立即失效；
-- `WHOTOKEN_WEB_LOGIN_REQUIRED=0`（默认）时，未登录访问统一跳转 `/whotoken/login`；前端识别 `web_login_required=false` 后预填并提交 `admin` / `admin9986`，成功后进入配置清单。提交失败（改密、停用、网络异常等）时停留在登录页并展示错误，用户可手工修正后重试。
+- `WHOTOKEN_WEB_LOGIN_REQUIRED=0`（默认）时，未登录访问统一跳转 `/whotoken/login`；前端识别 `web_login_required=false` 后预填并提交 `admin` / `admin9986`，成功后进入配置清单。提交失败（改密、停用、网络异常等）时停留在登录页并展示错误，用户可手工修正后重试。登录页提供「使用其他账号登录」切入手工填写；左侧导航提供「退出登录 / 切换账号」，退出后在 `sessionStorage` 记录 `whotoken_manual_login=1`，本次浏览器标签页不再自动提交，登录页可点「恢复自动登录」清除该标记并重新提交默认账户。该标记仅影响前端自动提交，不改变服务端鉴权与会话有效期。
 - `WHOTOKEN_WEB_LOGIN_REQUIRED=1`（也接受 `true` / `yes` / `on`）时，未登录访问调试台会跳转 `/whotoken/login`；登录页与静态资源免登录。
 - 自动提交只发生在登录页前端，服务端不会静默建会话；裸 API 调用仍受 `requireAuth` / `requireAdmin` 保护，宿主验真接口不读该 cookie，请求/响应契约不变。
 
@@ -95,7 +95,10 @@ B 与 C 同属 go-tab 产品线，链路 ID 分两层，**互不替代**：
         "third_type": "dataportal",
         "tenant_id": "0",
         "timeout_ms": 5000,
-        "extra_json": "{}"
+        "extra_json": "{}",
+        "account_mode": "none",
+        "account_rule": "",
+        "account_mapping": "{}"
       }
     ]
   }
@@ -111,6 +114,9 @@ B 与 C 同属 go-tab 产品线，链路 ID 分两层，**互不替代**：
 | `source` | `yaml`（默认，只读）/ `sqlite`（自定义，可编辑） |
 | `enabled` | 是否参与聚合 |
 | `token_sources` | 约定的令牌来源，按顺序取第一个非空值；第一个 `query:` 项的参数名就是 A 用的令牌参数名 |
+| `account_mode` | 账号对接方式：`none` / `mapped` / `rule`，默认 `none`；见「用户信息表与开户规则」 |
+| `account_rule` | 开户规则脚本源码，`account_mode=rule` 时生效 |
+| `account_mapping` | 字段对照表（JSON 对象字符串），`account_mode=mapped` 时生效 |
 
 合并规则：同名 YAML 由后加载文件覆盖；同名 SQLite 最终覆盖 YAML；最终清单里 `name` 唯一。
 
@@ -173,7 +179,8 @@ B 与 C 同属 go-tab 产品线，链路 ID 分两层，**互不替代**：
 - `query.portal` 必填，值必须是启用的实例名；C 直接查表，**不做任何路由分析**；
 - 令牌按实例的 `token_sources` 顺序取（`query:<name>` / `header:<name>` / `cookie:<name>`），第一个非空值即生效；超过 4096 字符不参与解析；
 - `method` / `url` / `path` 只用于保留原始上下文，并原样传给请求脚本；
-- `headers` / `cookies` 只是请求快照。
+- `headers` / `cookies` 只是请求快照；
+- 顶层可选对象 `account`（场景标注）见「用户信息表与开户规则」；不带时等价于不需要建号，原有行为不变。
 
 处理顺序（固定，不可被脚本改变）：
 
@@ -197,6 +204,8 @@ B 与 C 同属 go-tab 产品线，链路 ID 分两层，**互不替代**：
     "org_name": "总部",
     "permissions": ["system:user:list"]
   },
+  "verification": { "schema_version": 1, "status": "ok", "reason_code": "OK", "reason": "", "fields": { "...": "..." } },
+  "user_table": { "status": "skipped", "mode": "none", "fields": {}, "reason": "宿主未标注需要建号" },
   "apis": [
     {
       "name": "introspect",
@@ -225,6 +234,8 @@ B 与 C 同属 go-tab 产品线，链路 ID 分两层，**互不替代**：
 | `token_source` | 命中的令牌来源名，不含令牌明文 |
 | `strip_query` | C 建议 B 从地址栏抹掉的参数名：固定 `portal` 加所有 `query:<name>` 来源 |
 | `identity` | 页面变量池候选：只汇总**配置了结果脚本**且成功（2xx、无错误）的接口 `output` 对象，按接口顺序浅合并、先到先得；结果脚本的 `_identity` 对象可显式覆盖已有字段；`valid` 保证是布尔值（脚本未给定时取「全部接口成功」）；`depart_ids` 保持逗号分隔字符串 |
+| `verification` | 带自描述的动态字段信封：`schema_version` / `status` / `reason_code` / `reason` / `fields`；`sql_key` 等映射由本服务维护 |
+| `user_table` | 用户信息表及其生成状态，见「用户信息表与开户规则」；老宿主忽略即可 |
 | `apis` | 按执行顺序排列的接口结果列表，失败项也保留 |
 
 `apis[]` 字段：
@@ -252,6 +263,97 @@ B 与 C 同属 go-tab 产品线，链路 ID 分两层，**互不替代**：
 | 400 | `PORTAL_BIND_ERROR` | 请求体无法解析 |
 | 429 | `PORTAL_RATE_LIMITED` | 触发 IP 限流 |
 | 500 | `PORTAL_CONFIG_ERROR` | 配置或接口清单读取失败 |
+
+## 用户信息表与开户规则
+
+本节描述「把外部用户资料整理成宿主能直接用来建号的**用户信息表**」的契约。
+宿主只标注「这次要不要建号」，其余整理工作在本服务完成；接新的第三方平台只改实例配置与规则，不改宿主代码。
+本节只定义请求/响应与配置字段，不涉及任何具体客户的部门、角色或菜单取值。
+
+**兼容性**：本节所有字段都是可选的。宿主不带场景标注、或实例的账号对接方式为 `none` 时，响应只多出一个 `user_table.status="skipped"`，原有 `identity` / `verification` / `apis` / `strip_query` 形状与取值完全不变；老宿主忽略该字段即可。
+
+### 实例上的两个配置字段
+
+| 字段 | 含义 |
+| --- | --- |
+| `account_mode` | **账号对接方式**：`none`（默认，不生成用户信息表）/ `mapped`（按字段对照表生成）/ `rule`（跑开户规则脚本生成）。与 `kind`（门户技术类型）正交，互不影响。 |
+| `account_rule` | 开户规则脚本源码，`account_mode=rule` 时生效；纯计算 JS，导出函数 `account(ctx)`。 |
+| `account_mapping` | 字段对照表，`account_mode=mapped` 时生效；JSON 对象，键是用户信息表的字段名，值是从验真身份字段取值的来源名（支持 `字段名` 或 `固定值::xxx`）。 |
+
+三个字段随 `GET /whotoken/v1/portals` 返回，随 `POST/PUT /whotoken/v1/portals` 保存。**不含任何凭据**。
+
+### 宿主请求里的场景标注
+
+`POST /whotoken/v1/aggregate` 请求体增加一个可选顶层对象 `account`（与 `request` 平级）：
+
+```json
+{
+  "request": { "...": "..." },
+  "account": { "needed": true, "scene": "portal-direct-page" }
+}
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `needed` | 宿主判断本次是否要建本地账号。缺省 `false`。 |
+| `scene` | 宿主自己写的场景名，只作标注；本服务**不解释、不据此改变验真行为**，原样放进规则 `ctx` 供规则自行使用。 |
+
+判断场景的依据（页面发布模式、是否公开分享页、是否已有登录会话等）由宿主服务端决定，前端不自行宣告。
+不需要建号的场景（`sql_scoped` 页面、公开分享页、已有会话）不带 `account` 或带 `needed=false`。
+
+### 响应里的用户信息表
+
+`data` 增加 `user_table`：
+
+```json
+{
+  "user_table": {
+    "status": "ok",
+    "mode": "rule",
+    "fields": {
+      "username": "admin",
+      "display_name": "管理员",
+      "source": "external-portal",
+      "status": "active",
+      "org_code": "A01",
+      "org_name": "示例组织",
+      "department_ids": ["A01-02"],
+      "roles": ["report-viewer"],
+      "portal": "jeecg-3.8.3-sb2"
+    },
+    "reason": ""
+  }
+}
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `status` | `ok` 生成成功 / `skipped` 本次不生成 / `failed` 规则或配置有问题 |
+| `mode` | 本次实际生效的账号对接方式 |
+| `fields` | **用户信息表本体**；`status != ok` 时为 `{}` |
+| `reason` | `failed` 时说明原因；不含令牌、密码等凭据 |
+
+`skipped` 的条件：宿主未标注需要建号、`account_mode=none`、`identity.valid=false`。
+`failed` 的条件：已启用 `rule` 但未配置开户规则、脚本编译/执行失败、超时、输出裁剪后不是对象、对照表不是 JSON 对象、返回值超限。
+`failed` **不影响验真结果**：`identity` / `verification` / `apis` 照常返回，整体仍是 HTTP 200。
+
+**用户信息表的字段名由使用的人自己配置**，本服务不规定必须叫什么，也不判断这个人该有什么权限。
+内置的默认规则给出一套中性常用字段（用户名、显示名、邮箱、来源、状态、组织编码、组织名称、部门、角色、外部账号 ID、实例名、场景标注等），
+不写死任何宿主的部门 ID、角色码或菜单名；这些私有语义留在宿主自己的配置里。
+`fields` 与 `identity` / `verification` **并存，不互相替换**，老字段一律不动。
+
+### 开户规则 `account(ctx)`
+
+- 函数名 `account`，与接口级 `build` / `handle` 并列、互相独立；
+- 输入 `ctx`：`{ portal, instance_kind, account_mode, account_scene, identity, verification, apis, prev }`
+  （`identity` 是归一后的身份字段，`verification` 是字段信封，`apis` 是本次接口结果列表，`prev` 是接口产出的只读快照）；
+- 返回一个**普通对象**作为用户信息表；返回非对象一律判 `failed`；
+- 纯计算：不发网络请求、不读文件、不写库、无定时器；沿用现有 goja 引擎的 1 秒超时、受限 VM、源码上限 32 KiB 与返回值裁剪（层级 ≤6、对象 ≤64 键、数组 ≤256 项、字符串 ≤4096 字）；
+- 输出里的凭据类键名（`token` / `password` / `secret` 等）一律丢弃；
+- 规则只在服务端运行，宿主不执行脚本。
+
+`/whotoken/v1/scripts/validate` 增加可选字段 `account_rule`，只编译校验、不保存、不发请求；实例新增/编辑时服务端同样自动校验。
+调试台可编辑规则；独立的预览与试跑属于后续阶段，当前不提供。
 
 ## 接口级两段脚本
 
@@ -338,10 +440,15 @@ function handle(response, ctx) {
 只编译校验两段脚本草稿，不保存、不发请求。
 
 ```json
-{ "request_script": "function build(request, ctx) { ... }", "response_script": "function handle(response, ctx) { ... }" }
+{
+  "request_script": "function build(request, ctx) { ... }",
+  "response_script": "function handle(response, ctx) { ... }",
+  "account_rule": "function account(ctx) { ... }"
+}
 ```
 
-成功返回 `{"valid": true}`；源码超限、编译失败或缺少导出函数返回 400 `SCRIPT_INVALID`。接口新增/编辑时服务端也会自动做同样的校验。
+`account_rule` 可选，只校验导出的 `account(ctx)`；省略时不校验规则。
+成功返回 `{"valid": true}`；源码超限、编译失败或缺少导出函数返回 400 `SCRIPT_INVALID`。接口新增/编辑、实例新增/编辑时服务端也会自动做同样的校验。
 
 ## 单实例接口列表
 
@@ -480,7 +587,7 @@ function handle(response, ctx) {
 
 ### SQLite 可编辑配置
 
-`WHOTOKEN_DB` 指向 SQLite 数据库文件，默认 `backend/data/whotoken.db`。表在首次启动时自动创建，并自动补齐 `portals.category`、`portals.token_sources`、`portal_apis.targets`、`portal_apis.request_script` / `response_script` 与 `portal_apis.reference_path` / `base_url` 字段；空脚本会补上默认两段脚本，空的 `reference_path` 会回填为当时的 `path`。迁移只补空值，不会覆盖已保存的脚本与对标路径；已有库要刷新默认脚本，可在接口配置页点击「套用默认模板」。
+`WHOTOKEN_DB` 指向 SQLite 数据库文件，默认 `backend/data/whotoken.db`。表在首次启动时自动创建，并自动补齐 `portals.category`、`portals.token_sources`、`portals.tested`、`portal_apis.targets`、`portal_apis.request_script` / `response_script` 与 `portal_apis.reference_path` / `base_url` 字段；空脚本会补上默认两段脚本，空的 `reference_path` 会回填为当时的 `path`。迁移只补空值，不会覆盖已保存的脚本与对标路径；已有库要刷新默认脚本，可在接口配置页点击「套用默认模板」。
 
 配置字段：
 
@@ -490,6 +597,7 @@ function handle(response, ctx) {
 | `display_name` | 否 | 页面显示名 |
 | `category` | 否 | 产品分类标签；缺省时 `jeecg → jeecgboot`，`ruoyi → ruoyi` |
 | `enabled` | 是 | false 不参与聚合 |
+| `tested` | 否 | true 已联调、可进入详情与调试台；false 仅保留编辑入口；缺省 true |
 | `kind` | 否 | 处理方式 / 模板类型，缺省 `jeecg` |
 | `base_url` | 是 | 门户后端地址，含 scheme/host/port/上下文路径 |
 | `introspect_path` | 视插件 | 验真路径模板，支持 `{token}`/`{thirdType}`/`{tenantId}` |

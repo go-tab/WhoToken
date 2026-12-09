@@ -7,6 +7,7 @@
 //	WHOTOKEN_CONFIG=./config/portals.d
 //	WHOTOKEN_DB=./data/whotoken.db
 //	WHOTOKEN_LOG_DIR=./logs
+//	WHOTOKEN_LOG_RETENTION_DAYS=30
 //	WHOTOKEN_WEB_LOGIN_REQUIRED=0
 //
 // 进程环境变量优先于配置文件（方便容器或临时覆盖）。未指定配置文件时行为与旧版一致，
@@ -19,6 +20,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -34,6 +36,8 @@ type Config struct {
 	ErrorLog  string
 	DebugLog  string
 	Debug     bool
+	// LogRetentionDays 为按天分片日志的保留天数，默认 30。
+	LogRetentionDays int
 	// WebLoginRequired 为 true 时，调试台 Web 必须浏览器登录；
 	// 默认 false，登录页预填并提交 admin/admin9986，成功后进入调试台。
 	WebLoginRequired bool
@@ -76,6 +80,7 @@ func Load() (Config, error) {
 	cfg.AccessLog = resolveLogPath(baseDir, logDir, os.Getenv("WHOTOKEN_ACCESS_LOG"), "access.log")
 	cfg.ErrorLog = resolveLogPath(baseDir, logDir, os.Getenv("WHOTOKEN_ERROR_LOG"), "error.log")
 	cfg.DebugLog = resolveLogPath(baseDir, logDir, os.Getenv("WHOTOKEN_DEBUG_LOG"), "debug.log")
+	cfg.LogRetentionDays = parseRetentionDays(os.Getenv("WHOTOKEN_LOG_RETENTION_DAYS"))
 
 	// portal 等内部包直接读环境变量：这里回填解析后的绝对路径，避免相对路径按进程 cwd 解析。
 	os.Setenv("WHOTOKEN_CONFIG", cfg.ConfigDir)
@@ -160,6 +165,22 @@ func defaultIfEmpty(value, fallback string) string {
 		return fallback
 	}
 	return value
+}
+
+// defaultLogRetentionDays 未配置时的按天分片日志保留天数。
+const defaultLogRetentionDays = 30
+
+// parseRetentionDays 解析保留天数；空值、非法值或 <=0 一律按默认 30 天处理。
+func parseRetentionDays(raw string) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return defaultLogRetentionDays
+	}
+	days, err := strconv.Atoi(raw)
+	if err != nil || days <= 0 {
+		return defaultLogRetentionDays
+	}
+	return days
 }
 
 func isTruthy(value string) bool {

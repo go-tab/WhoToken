@@ -56,6 +56,51 @@ export const DEFAULT_RESPONSE_SCRIPT = `function handle(response, ctx) {
   return response.parsed;
 }`;
 
+// 开户规则示例：与后端 portal.DefaultAccountRule 一致，只使用中性的常用字段名。
+// 用户按自己组织架构改字段名即可，不需要改程序。
+export const DEFAULT_ACCOUNT_RULE = `function account(ctx) {
+  var id = ctx.identity || {};
+  var name = id.username || '';
+  var display = id.display_name || id.realname || name || '';
+  var out = {
+    username: name,
+    display_name: display,
+    source: 'external-portal',
+    status: 'active',
+    portal: ctx.portal || '',
+    account_scene: ctx.account_scene || ''
+  };
+  if (id.org_code) { out.org_code = id.org_code; }
+  if (id.org_name) { out.org_name = id.org_name; }
+  if (id.email) { out.email = id.email; }
+  if (id.external_id) { out.external_id = id.external_id; }
+  if (id.depart_ids) {
+    var parts = String(id.depart_ids).split(',');
+    var ids = [];
+    for (var i = 0; i < parts.length; i++) {
+      var part = parts[i].replace(/^\\s+|\\s+$/g, '');
+      if (part) { ids.push(part); }
+    }
+    out.department_ids = ids;
+  }
+  if (id.roles) {
+    out.roles = (typeof id.roles === 'string') ? [id.roles] : id.roles;
+  }
+  return out;
+}`;
+
+export const DEFAULT_ACCOUNT_MAPPING = `{
+  "username": "username",
+  "display_name": "display_name",
+  "org_code": "org_code",
+  "org_name": "org_name",
+  "department_ids": "depart_ids",
+  "roles": "roles",
+  "portal": "portal",
+  "source": "固定值::external-portal",
+  "status": "固定值::active"
+}`;
+
 export const SCRIPT_CONTRACT = `接口登记是双层定义：
 对标接口 reference_path = 模板给出的标准功能点路径（现场改名也不变）；
 实际接口 base_url（留空跟随实例 host）+ path = 运行时真正请求的地址，含 host。

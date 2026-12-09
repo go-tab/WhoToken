@@ -29,9 +29,11 @@ import (
 const (
 	// MaxSourceBytes 是单段脚本的源码上限。
 	MaxSourceBytes = 32 << 10
-	// RequestFunc / ResponseFunc 是两段脚本必须导出的函数名。
+	// RequestFunc / ResponseFunc 是两段脚本必须导出的函数名；
+	// AccountFunc 是实例级「开户规则」脚本必须导出的函数名。
 	RequestFunc  = "build"
 	ResponseFunc = "handle"
+	AccountFunc  = "account"
 
 	scriptTimeout = time.Second
 	maxCacheItems = 64
@@ -121,6 +123,33 @@ func (e *Engine) Handle(ctx context.Context, name, source string, response, scri
 		return nil, fmt.Errorf("%w: handle 输出无法解析: %v", ErrInvalid, err)
 	}
 	return sanitizeValue(value, 0), nil
+}
+
+// Sanitize 按脚本产出的统一规则裁剪普通 JSON 值，供非脚本路径复用。
+func (e *Engine) Sanitize(value any) any {
+	return sanitizeValue(value, 0)
+}
+
+// Account 执行 account(ctx)，产出用户信息表。
+// 与 Handle 共用同一套裁剪规则（深度/长度/键数上限、凭据键过滤），并要求结果必须是对象。
+func (e *Engine) Account(ctx context.Context, name, source string, scriptCtx any) (map[string]any, error) {
+	exported, err := e.call(ctx, name, source, AccountFunc, scriptCtx)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := json.Marshal(exported)
+	if err != nil {
+		return nil, fmt.Errorf("%w: account 输出无法序列化: %v", ErrInvalid, err)
+	}
+	var value any
+	if err := json.Unmarshal(encoded, &value); err != nil {
+		return nil, fmt.Errorf("%w: account 输出无法解析: %v", ErrInvalid, err)
+	}
+	table, ok := sanitizeValue(value, 0).(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("%w: account 输出必须是对象", ErrInvalid)
+	}
+	return table, nil
 }
 
 func (e *Engine) call(ctx context.Context, name, source, fnName string, args ...any) (any, error) {

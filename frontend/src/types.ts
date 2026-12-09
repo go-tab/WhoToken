@@ -10,6 +10,7 @@ export interface PortalView {
   kind: string;
   source: ConfigSource;
   enabled: boolean;
+  tested: boolean;
   base_url: string;
   introspect_path: string;
   token_sources: string[];
@@ -17,6 +18,9 @@ export interface PortalView {
   tenant_id: string;
   timeout_ms: number;
   extra_json: string;
+  account_mode: string;
+  account_rule: string;
+  account_mapping: string;
 }
 
 export interface PortalDraft {
@@ -31,7 +35,11 @@ export interface PortalDraft {
   tenant_id: string;
   timeout_ms: string;
   enabled: boolean;
+  tested: boolean;
   extra_json: string;
+  account_mode: string;
+  account_rule: string;
+  account_mapping: string;
 }
 
 // 实际接口两种模式：默认用对标接口（模板功能点）；自定义时现场改路径 / host。

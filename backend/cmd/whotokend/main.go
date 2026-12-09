@@ -17,7 +17,7 @@ func main() {
 		logging.Errorf("读取配置失败: %v", err)
 		os.Exit(1)
 	}
-	closeLogs, err := logging.Init(cfg.ServerLog, cfg.AccessLog, cfg.ErrorLog, cfg.DebugLog, cfg.Debug)
+	closeLogs, err := logging.Init(cfg.ServerLog, cfg.AccessLog, cfg.ErrorLog, cfg.DebugLog, cfg.Debug, cfg.LogRetentionDays)
 	if err != nil {
 		logging.Errorf("初始化日志失败: %v", err)
 		os.Exit(1)

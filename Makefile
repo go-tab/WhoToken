@@ -53,6 +53,11 @@ WHOTOKEN_DB ?= $(CURDIR)/backend/data/whotoken.db
 # 结构化访问日志与成功链路日志默认关闭，命令行 WHOTOKEN_DEBUG=1 临时打开。
 WHOTOKEN_DEBUG ?= 0
 WHOTOKEN_WEB_LOGIN_REQUIRED ?= 0
+# 部署包日志根目录（绝对路径）：server/access/error/debug 四类日志固定落在其下。
+# 换挂载点时用 WHOTOKEN_LOG_DIR=/your/logs make package；相对路径会被运行期按 whotoken.conf 目录解析，故这里只接受绝对路径。
+WHOTOKEN_LOG_DIR ?= /data/logs/whotoken
+# 按天分片日志的保留天数（默认 30；<=0 仍按 30 处理）。
+WHOTOKEN_LOG_RETENTION_DAYS ?= 30
 WHOTOKEN_CONFIG := $(abspath $(WHOTOKEN_CONFIG))
 WHOTOKEN_DB := $(abspath $(WHOTOKEN_DB))
 # 打包时附带的数据快照；默认取当前开发库，可用 PACKAGE_DB=... 指定其它库。
@@ -71,6 +76,7 @@ env:
 	@echo "调试台: http://$(WHOTOKEN_HOST):$(WHOTOKEN_WEB_PORT)/whotoken/"
 	@echo "配置库: $(WHOTOKEN_DB)"
 	@echo "日志 debug: $(WHOTOKEN_DEBUG)（1/true 打开结构化日志）"
+	@echo "部署包日志根目录: $(WHOTOKEN_LOG_DIR)（按天分片，保留 $(WHOTOKEN_LOG_RETENTION_DAYS) 天）"
 
 # 后端热重载：装了 air 就用 air，没有则回退 go run（保证开箱即用）。
 air:
@@ -95,7 +101,8 @@ build-web:
 	find $(WEB_STATIC) -mindepth 1 ! -name '.gitkeep' -exec rm -rf {} +
 	cp -R $(FRONTEND_DIR)/dist/. $(WEB_STATIC)/
 
-# 自包含部署包（默认 prod）：单个二进制 + 单个 whotoken.conf + web/ + portals.d/ + data/ + logs/。
+# 自包含部署包（默认 prod）：单个二进制 + 单个 whotoken.conf + web/ + portals.d/ + data/；
+# 日志不落包内，固定写 WHOTOKEN_LOG_DIR（默认 /data/logs/whotoken）。
 # make package 等价 make package:prod；make package:test 使用 whotoken.test.conf；其它环境用 make package:<env>。
 package: PACKAGE_ENV=prod
 package: package-env
@@ -128,7 +135,7 @@ package-env: build-web
 	@test -f $(PACKAGE_ENV_FILE) || { echo "环境文件不存在: $(PACKAGE_ENV_FILE)"; exit 1; }
 	@echo "[package] env=$(PACKAGE_ENV) platform=$(PACKAGE_PLATFORM) -> $(PACKAGE_ARCHIVE)"
 	rm -rf $(PACKAGE_DIR)
-	mkdir -p $(PACKAGE_DIR)/bin $(PACKAGE_DIR)/web $(PACKAGE_DIR)/config/portals.d $(PACKAGE_DIR)/data $(PACKAGE_DIR)/logs $(OUTPUT_DIR)
+	mkdir -p $(PACKAGE_DIR)/bin $(PACKAGE_DIR)/web $(PACKAGE_DIR)/config/portals.d $(PACKAGE_DIR)/data $(OUTPUT_DIR)
 	GOOS=$(PACKAGE_GOOS) GOARCH=$(PACKAGE_GOARCH) CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o $(PACKAGE_DIR)/bin/$(APP_FILE) ./backend/cmd/whotokend
 	@set -e; \
 	bin_dir="$(PACKAGE_DIR)/bin"; \
@@ -187,11 +194,9 @@ package-env: build-web
 	  'WHOTOKEN_WEB_DIR=./web' \
 	  'WHOTOKEN_CONFIG=./config/portals.d' \
 	  'WHOTOKEN_DB=./data/whotoken.db' \
-	  'WHOTOKEN_LOG_DIR=./logs' \
-	  'WHOTOKEN_SERVER_LOG=./logs/server.log' \
-	  'WHOTOKEN_ACCESS_LOG=./logs/access.log' \
-	  'WHOTOKEN_ERROR_LOG=./logs/error.log' \
-	  'WHOTOKEN_DEBUG_LOG=./logs/debug.log' \
+	  '# 四类日志固定落在该绝对根目录下，按天分片为 <name>_YYYYMMDD.log' \
+	  "WHOTOKEN_LOG_DIR=$(WHOTOKEN_LOG_DIR)" \
+	  "WHOTOKEN_LOG_RETENTION_DAYS=$(WHOTOKEN_LOG_RETENTION_DAYS)" \
 	  'WHOTOKEN_DEBUG=0' \
 	  "WHOTOKEN_WEB_LOGIN_REQUIRED=$${WHOTOKEN_WEB_LOGIN_REQUIRED:-0}" \
 	  > $(PACKAGE_DIR)/whotoken.conf

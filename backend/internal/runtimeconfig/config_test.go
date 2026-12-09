@@ -21,6 +21,7 @@ func clearConfigEnv(t *testing.T) {
 		"WHOTOKEN_ACCESS_LOG",
 		"WHOTOKEN_ERROR_LOG",
 		"WHOTOKEN_DEBUG_LOG",
+		"WHOTOKEN_LOG_RETENTION_DAYS",
 		"WHOTOKEN_DEBUG",
 		"WHOTOKEN_WEB_LOGIN_REQUIRED",
 	} {
@@ -77,6 +78,38 @@ WHOTOKEN_WEB_LOGIN_REQUIRED=1
 	}
 	if !cfg.WebLoginRequired {
 		t.Fatal("WebLoginRequired 应为 true")
+	}
+	if cfg.LogRetentionDays != 30 {
+		t.Fatalf("未配置保留天数时应默认 30，实际 %d", cfg.LogRetentionDays)
+	}
+}
+
+func TestLoadLogRetentionDays(t *testing.T) {
+	dir := t.TempDir()
+	conf := filepath.Join(dir, "whotoken.conf")
+	if err := os.WriteFile(conf, []byte("WHOTOKEN_LISTEN=127.0.0.1:19010\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	clearConfigEnv(t)
+	t.Setenv("WHOTOKEN_CONF", conf)
+
+	for _, tc := range []struct {
+		raw  string
+		want int
+	}{
+		{"7", 7},
+		{"abc", 30},
+		{"0", 30},
+		{"-3", 30},
+	} {
+		t.Setenv("WHOTOKEN_LOG_RETENTION_DAYS", tc.raw)
+		cfg, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.LogRetentionDays != tc.want {
+			t.Fatalf("WHOTOKEN_LOG_RETENTION_DAYS=%q 时 RetentionDays = %d，期望 %d", tc.raw, cfg.LogRetentionDays, tc.want)
+		}
 	}
 }
 

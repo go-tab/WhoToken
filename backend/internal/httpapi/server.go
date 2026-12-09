@@ -261,10 +261,11 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 func portalView(p portal.Portal) map[string]any {
 	return map[string]any{
 		"name": p.Name, "display_name": p.DisplayName, "category": p.Category, "kind": p.Kind,
-		"source": p.Source, "enabled": p.Enabled,
+		"source": p.Source, "enabled": p.Enabled, "tested": p.Tested,
 		"base_url": p.BaseURL, "introspect_path": p.IntrospectPath, "token_sources": p.TokenSources,
 		"third_type": p.ThirdType, "tenant_id": p.TenantID,
 		"timeout_ms": p.TimeoutMS, "extra_json": p.ExtraJSON,
+		"account_mode": p.AccountMode, "account_rule": p.AccountRule, "account_mapping": p.AccountMapping,
 	}
 }
 
@@ -281,9 +282,24 @@ func (s *Server) listPortals(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, success(map[string]any{"portals": items}))
 }
 
+// validateAccountRule 只编译校验实例级开户规则草稿，不保存、不发请求。
+func (s *Server) validateAccountRule(w http.ResponseWriter, r *http.Request, input portal.PortalInput) bool {
+	if !strings.EqualFold(strings.TrimSpace(input.AccountMode), portal.AccountModeRule) {
+		return true
+	}
+	if err := s.scripts.Validate(r.Context(), "portal.account", scripts.AccountFunc, input.AccountRule); err != nil {
+		writeJSON(w, http.StatusBadRequest, failure("SCRIPT_INVALID", err.Error()))
+		return false
+	}
+	return true
+}
+
 func (s *Server) createPortal(w http.ResponseWriter, r *http.Request) {
 	var input portal.PortalInput
 	if !decodeJSON(w, r, &input) {
+		return
+	}
+	if !s.validateAccountRule(w, r, input) {
 		return
 	}
 	p, err := portal.CreatePortal(input)
@@ -297,6 +313,9 @@ func (s *Server) createPortal(w http.ResponseWriter, r *http.Request) {
 func (s *Server) updatePortal(w http.ResponseWriter, r *http.Request) {
 	var input portal.PortalInput
 	if !decodeJSON(w, r, &input) {
+		return
+	}
+	if !s.validateAccountRule(w, r, input) {
 		return
 	}
 	p, err := portal.UpdatePortal(r.PathValue("name"), input)

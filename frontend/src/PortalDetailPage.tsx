@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api';
 import { draftFromPortal } from './PortalListPage';
-import { portalBodyFrom, sourceLabel, tokenParamOf } from './portalShared';
+import { DEFAULT_ACCOUNT_MAPPING, DEFAULT_ACCOUNT_RULE, portalBodyFrom, sourceLabel, tokenParamOf } from './portalShared';
 import type { PortalDraft, PortalSection, PortalView } from './types';
 
 interface Props {
@@ -31,7 +31,7 @@ export default function PortalDetailPage({ portalName, onPortalRenamed, onGoSect
       setPortal(found);
       setPortalDraft(draftFromPortal(found));
       setTokenParam(tokenParamOf(found));
-      setStatus(`已载入实例 · 来源${sourceLabel(found.source)} · ${found.enabled ? '启用' : '停用'}`);
+      setStatus(`已载入实例 · 来源${sourceLabel(found.source)} · ${found.enabled ? '启用' : '停用'} · ${found.tested ? '已联调' : '未联调'}`);
     } catch (err) {
       setStatus('载入失败');
       setError(err instanceof Error ? err.message : String(err));
@@ -155,6 +155,51 @@ export default function PortalDetailPage({ portalName, onPortalRenamed, onGoSect
               <label className="wide-field">扩展字段 extra_json
                 <textarea rows={2} value={portalDraft.extra_json} onChange={(event) => updatePortalDraft('extra_json', event.target.value)} />
               </label>
+              <label className="wide-field">账号对接方式（决定要不要输出用户信息表）
+                <select
+                  value={portalDraft.account_mode}
+                  onChange={(event) => updatePortalDraft('account_mode', event.target.value)}
+                >
+                  <option value="none">不建号（默认，只验真）</option>
+                  <option value="mapped">按字段对照表生成用户信息表</option>
+                  <option value="rule">按开户规则脚本生成用户信息表</option>
+                </select>
+              </label>
+              <p className="hint wide-field">
+                宿主只在请求里标注「这次要不要建号」，这里决定用户信息表长什么样。字段名自己配，换平台只改这里，不用改程序。
+              </p>
+              {portalDraft.account_mode === 'rule' && (
+                <>
+                  <label className="wide-field">开户规则（function account(ctx)，返回用户信息表）
+                    <textarea
+                      rows={10}
+                      value={portalDraft.account_rule}
+                      onChange={(event) => updatePortalDraft('account_rule', event.target.value)}
+                      placeholder="function account(ctx) { return { ... }; }"
+                    />
+                  </label>
+                  <div className="wide-field">
+                    <button type="button" onClick={() => updatePortalDraft('account_rule', DEFAULT_ACCOUNT_RULE)}>填入示例规则</button>
+                    <p className="hint">规则只在服务端运行，宿主不执行脚本；保存前会做编译校验，产出里的凭据类字段会被丢弃。</p>
+                  </div>
+                </>
+              )}
+              {portalDraft.account_mode === 'mapped' && (
+                <>
+                  <label className="wide-field">字段对照表（JSON 对象）
+                    <textarea
+                      rows={8}
+                      value={portalDraft.account_mapping}
+                      onChange={(event) => updatePortalDraft('account_mapping', event.target.value)}
+                      placeholder={'{"username": "username"}'}
+                    />
+                  </label>
+                  <div className="wide-field">
+                    <button type="button" onClick={() => updatePortalDraft('account_mapping', DEFAULT_ACCOUNT_MAPPING)}>填入示例对照表</button>
+                    <p className="hint">键是用户信息表的字段名，值填验真身份字段名，或 <code>固定值::内容</code> 写死常量。</p>
+                  </div>
+                </>
+              )}
               <label className="checkbox-field">
                 <input
                   type="checkbox"
@@ -162,6 +207,14 @@ export default function PortalDetailPage({ portalName, onPortalRenamed, onGoSect
                   onChange={(event) => updatePortalDraft('enabled', event.target.checked)}
                 />
                 启用该实例
+              </label>
+              <label className="checkbox-field">
+                <input
+                  type="checkbox"
+                  checked={portalDraft.tested}
+                  onChange={(event) => updatePortalDraft('tested', event.target.checked)}
+                />
+                已联调（允许进入详情与调试台）
               </label>
             </div>
             {portal?.source === 'yaml' && (
@@ -204,7 +257,7 @@ export default function PortalDetailPage({ portalName, onPortalRenamed, onGoSect
           <dl className="summary-dl">
             <dt>实例名</dt><dd><code>{portal.name}</code></dd>
             <dt>来源</dt><dd>{sourceLabel(portal.source)}</dd>
-            <dt>状态</dt><dd>{portal.enabled ? '启用' : '停用'}</dd>
+            <dt>状态</dt><dd>{portal.enabled ? '启用' : '停用'} · {portal.tested ? '已联调' : '未联调'}</dd>
             <dt>分类 / 处理方式</dt><dd>{portal.category || '—'} / {portal.kind}</dd>
             <dt>服务地址 host</dt><dd>{portal.base_url || '—'}</dd>
             <dt>验真路径</dt><dd>{portal.introspect_path || '—'}</dd>

@@ -27,7 +27,11 @@ function emptyDraft(): PortalDraft {
     tenant_id: '',
     timeout_ms: '5000',
     enabled: true,
+    tested: true,
     extra_json: '{}',
+    account_mode: 'none',
+    account_rule: '',
+    account_mapping: '{}',
   };
 }
 
@@ -45,7 +49,11 @@ export function draftFromPortal(portal: PortalView): PortalDraft {
     tenant_id: portal.tenant_id,
     timeout_ms: String(portal.timeout_ms),
     enabled: portal.enabled,
+    tested: portal.tested,
     extra_json: portal.extra_json,
+    account_mode: portal.account_mode || 'none',
+    account_rule: portal.account_rule || '',
+    account_mapping: portal.account_mapping || '{}',
   };
 }
 
@@ -168,13 +176,13 @@ export default function PortalListPage({ onOpen, onPortalsChanged }: Props) {
               </thead>
               <tbody>
                 {orderedPortals.map((portal) => (
-                  <tr key={portal.name} className={isPortalUntested(portal.name) ? 'is-untested' : ''}>
+                  <tr key={portal.name} className={isPortalUntested(portal) ? 'is-untested' : ''}>
                     <td>
                       <button
                         type="button"
                         className="link-button"
-                        disabled={isPortalUntested(portal.name)}
-                        title={isPortalUntested(portal.name) ? '未联调，暂不可进入；可先编辑配置' : portal.name}
+                        disabled={isPortalUntested(portal)}
+                        title={isPortalUntested(portal) ? '未联调，暂不可进入；可先编辑配置' : portal.name}
                         onClick={() => onOpen(portal.name)}
                       >
                         {portal.name}
@@ -186,15 +194,15 @@ export default function PortalListPage({ onOpen, onPortalsChanged }: Props) {
                     <td><span className={`source-badge ${portal.source}`}>{sourceLabel(portal.source)}</span></td>
                     <td>
                       <span className={`dot ${portal.enabled ? 'on' : ''}`} />
-                      {portal.enabled ? '启用' : '停用'}
+                      {portal.enabled ? '启用' : '停用'} · {portal.tested ? '已联调' : '未联调'}
                     </td>
                     <td className="address" title={portal.base_url}>{portal.base_url || '—'}</td>
                     <td>
                       <div className="row-actions">
                         <button
                           type="button"
-                          disabled={isPortalUntested(portal.name)}
-                          title={isPortalUntested(portal.name) ? '未联调，暂不可进入' : undefined}
+                          disabled={isPortalUntested(portal)}
+                          title={isPortalUntested(portal) ? '未联调，暂不可进入' : undefined}
                           onClick={() => onOpen(portal.name)}
                         >
                           进入详情
@@ -271,6 +279,14 @@ export default function PortalListPage({ onOpen, onPortalsChanged }: Props) {
             <label className="wide-field">扩展字段 extra_json
               <textarea rows={3} value={draft.extra_json} onChange={(event) => updateDraft('extra_json', event.target.value)} />
             </label>
+            <label className="wide-field">账号对接方式
+              <select value={draft.account_mode} onChange={(event) => updateDraft('account_mode', event.target.value)}>
+                <option value="none">不建号（默认，只验真）</option>
+                <option value="mapped">按字段对照表生成用户信息表</option>
+                <option value="rule">按开户规则脚本生成用户信息表</option>
+              </select>
+            </label>
+            <p className="hint wide-field">开户规则与字段对照表在实例配置页填写；字段名自己配，换平台只改配置。</p>
             <label className="checkbox-field">
               <input
                 type="checkbox"
@@ -278,6 +294,14 @@ export default function PortalListPage({ onOpen, onPortalsChanged }: Props) {
                 onChange={(event) => updateDraft('enabled', event.target.checked)}
               />
               启用该配置
+            </label>
+            <label className="checkbox-field">
+              <input
+                type="checkbox"
+                checked={draft.tested}
+                onChange={(event) => updateDraft('tested', event.target.checked)}
+              />
+              已联调（允许进入详情与调试台）
             </label>
           </div>
           <div className="actions">

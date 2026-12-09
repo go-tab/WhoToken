@@ -29,6 +29,131 @@ func setTestDB(t *testing.T) string {
 	return path
 }
 
+func testedPtr(value bool) *bool { return &value }
+
+func TestYAMLTestedDefaultAndOverride(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, dir, "portals.yaml", `portals:
+  - name: default-tested
+    enabled: true
+    base_url: http://127.0.0.1:8080
+    introspect_path: /x/{token}
+  - name: explicit-untested
+    enabled: true
+    tested: false
+    base_url: http://127.0.0.1:8081
+    introspect_path: /x/{token}
+`)
+	t.Setenv(envConfigKey, dir)
+	setTestDB(t)
+
+	all, err := LoadAll()
+	if err != nil {
+		t.Fatalf("LoadAll: %v", err)
+	}
+	byName := make(map[string]Portal, len(all))
+	for _, p := range all {
+		byName[p.Name] = p
+	}
+	if !byName["default-tested"].Tested {
+		t.Fatalf("未配置 tested 的 YAML 实例应默认已联调: %+v", byName["default-tested"])
+	}
+	if byName["explicit-untested"].Tested {
+		t.Fatalf("显式 tested: false 的 YAML 实例应保持未联调: %+v", byName["explicit-untested"])
+	}
+}
+
+func TestPortalTestedPersistedInSQLite(t *testing.T) {
+	t.Setenv(envConfigKey, t.TempDir())
+	setTestDB(t)
+
+	created, err := CreatePortal(PortalInput{
+		Name:           "demo",
+		Enabled:        true,
+		Tested:         testedPtr(false),
+		Kind:           KindJeecg,
+		BaseURL:        "http://127.0.0.1:8080",
+		IntrospectPath: "/x/{token}",
+	})
+	if err != nil {
+		t.Fatalf("CreatePortal: %v", err)
+	}
+	if created.Tested {
+		t.Fatalf("创建后 tested 应为 false: %+v", created)
+	}
+	all, err := LoadAll()
+	if err != nil {
+		t.Fatalf("LoadAll: %v", err)
+	}
+	if len(all) != 1 || all[0].Tested {
+		t.Fatalf("未联调状态应写入 SQLite: %+v", all)
+	}
+
+	updated, err := UpdatePortal("demo", PortalInput{
+		Name:           "demo",
+		Enabled:        true,
+		Tested:         testedPtr(true),
+		Kind:           KindJeecg,
+		BaseURL:        "http://127.0.0.1:8081",
+		IntrospectPath: "/x/{token}",
+	})
+	if err != nil {
+		t.Fatalf("UpdatePortal: %v", err)
+	}
+	if !updated.Tested {
+		t.Fatalf("更新后 tested 应为 true: %+v", updated)
+	}
+	all, err = LoadAll()
+	if err != nil {
+		t.Fatalf("LoadAll after update: %v", err)
+	}
+	if len(all) != 1 || !all[0].Tested {
+		t.Fatalf("已联调状态应写回 SQLite: %+v", all)
+	}
+}
+
+func TestPortalTestedMigrationDefaultsTrue(t *testing.T) {
+	t.Setenv(envConfigKey, t.TempDir())
+	path := setTestDB(t)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSchema := `CREATE TABLE portals (
+		name TEXT PRIMARY KEY,
+		display_name TEXT NOT NULL DEFAULT '',
+		category TEXT NOT NULL DEFAULT '',
+		kind TEXT NOT NULL DEFAULT 'jeecg',
+		base_url TEXT NOT NULL DEFAULT '',
+		introspect_path TEXT NOT NULL DEFAULT '',
+		token_sources TEXT NOT NULL DEFAULT '["query:jeecgtoken"]',
+		third_type TEXT NOT NULL DEFAULT '',
+		tenant_id TEXT NOT NULL DEFAULT '',
+		timeout_ms INTEGER NOT NULL DEFAULT 5000,
+		enabled INTEGER NOT NULL DEFAULT 1,
+		extra_json TEXT NOT NULL DEFAULT '{}',
+		updated_at TEXT NOT NULL
+	)`
+	if _, err := db.Exec(oldSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO portals (name, base_url, introspect_path, updated_at)
+		VALUES ('legacy', 'http://127.0.0.1:8080', '/x/{token}', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := LoadAll()
+	if err != nil {
+		t.Fatalf("迁移后 LoadAll: %v", err)
+	}
+	if len(all) != 1 || !all[0].Tested {
+		t.Fatalf("旧库实例应默认已联调: %+v", all)
+	}
+}
+
 func TestLoadEnabledDropIn(t *testing.T) {
 	dir := t.TempDir()
 	writeConfig(t, dir, "a.yaml", `portals:
@@ -627,5 +752,84 @@ func TestScriptColumnsMigration(t *testing.T) {
 	}
 	if !strings.Contains(apis[0].RequestScript, "function build") || !strings.Contains(apis[0].ResponseScript, "function handle") {
 		t.Fatalf("回填脚本内容不符: %+v", apis[0])
+	}
+}
+
+// 老库没有账号对接字段时，启动应自动加列并保持「不生成用户信息表」的默认行为。
+func TestAccountColumnsMigration(t *testing.T) {
+	t.Setenv(envConfigKey, t.TempDir())
+	path := setTestDB(t)
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	oldSchema := `CREATE TABLE portals (
+		name TEXT PRIMARY KEY,
+		display_name TEXT NOT NULL DEFAULT '',
+		kind TEXT NOT NULL DEFAULT 'jeecg',
+		base_url TEXT NOT NULL DEFAULT '',
+		introspect_path TEXT NOT NULL DEFAULT '',
+		third_type TEXT NOT NULL DEFAULT '',
+		tenant_id TEXT NOT NULL DEFAULT '',
+		timeout_ms INTEGER NOT NULL DEFAULT 5000,
+		enabled INTEGER NOT NULL DEFAULT 1,
+		extra_json TEXT NOT NULL DEFAULT '{}',
+		updated_at TEXT NOT NULL
+	)`
+	if _, err := db.Exec(oldSchema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO portals (name, base_url, introspect_path, updated_at)
+		VALUES ('demo', 'http://127.0.0.1:8080', '/i/{token}', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+
+	migrated, err := openDB()
+	if err != nil {
+		t.Fatalf("迁移后打开数据库失败: %v", err)
+	}
+	_ = migrated.Close()
+
+	var mode, rule, mapping string
+	if err := db.QueryRow(`SELECT account_mode, account_rule, account_mapping FROM portals WHERE name = 'demo'`).
+		Scan(&mode, &rule, &mapping); err != nil {
+		t.Fatalf("迁移后读取账号对接字段失败: %v", err)
+	}
+	if mode != AccountModeNone || rule != "" || mapping != "{}" {
+		t.Fatalf("迁移默认值不符: mode=%q rule=%q mapping=%q", mode, rule, mapping)
+	}
+
+	all, err := LoadAll()
+	if err != nil {
+		t.Fatalf("迁移后读取实例失败: %v", err)
+	}
+	if len(all) != 1 || all[0].AccountMode != AccountModeNone {
+		t.Fatalf("迁移后实例应保持默认不生成用户信息表: %+v", all)
+	}
+}
+
+func TestAccountModeValidation(t *testing.T) {
+	t.Setenv(envConfigKey, t.TempDir())
+	setTestDB(t)
+	input := PortalInput{
+		Name: "demo", BaseURL: "http://127.0.0.1:8080", IntrospectPath: "/i/{token}", Enabled: true,
+		AccountMode: "unknown", AccountRule: DefaultAccountRule,
+	}
+	if _, err := CreatePortal(input); err == nil {
+		t.Fatal("非法账号对接方式应被拒绝")
+	}
+	input.AccountMode = AccountModeRule
+	input.AccountMapping = "not-json"
+	if _, err := CreatePortal(input); err == nil {
+		t.Fatal("非 JSON 对象的字段对照表应被拒绝")
+	}
+	input.AccountMapping = DefaultAccountMapping
+	created, err := CreatePortal(input)
+	if err != nil {
+		t.Fatalf("合法配置应保存成功: %v", err)
+	}
+	if created.AccountMode != AccountModeRule || created.AccountRule != DefaultAccountRule {
+		t.Fatalf("保存后的字段不符: %+v", created)
 	}
 }

@@ -41,6 +41,7 @@ type aggregateData struct {
 	Identity     map[string]any       `json:"identity"`
 	APIs         []aggregateAPIResult `json:"apis"`
 	Verification verificationData     `json:"verification"`
+	UserTable    userTableData        `json:"user_table"`
 }
 
 // aggregate：portal 直接命中实例，按 token_sources 取约定令牌，按接口顺序逐条请求，
@@ -52,6 +53,7 @@ func (s *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Request portal.RequestSnapshot `json:"request"`
+		Account accountHint            `json:"account"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -118,13 +120,15 @@ func (s *Server) aggregate(w http.ResponseWriter, r *http.Request) {
 		identity["valid"] = allOK && len(results) > 0
 	}
 
+	verification := buildVerification(identity)
 	writeJSON(w, http.StatusOK, success(aggregateData{
 		Portal:       portalSummary(p),
 		TokenSource:  resolution.TokenSource,
 		StripQuery:   resolution.StripQuery,
 		Identity:     identity,
 		APIs:         results,
-		Verification: buildVerification(identity),
+		Verification: verification,
+		UserTable:    s.buildUserTable(ctx, p, req.Account, identity, verification, results, prev),
 	}))
 	valid, _ := identity["valid"].(bool)
 	s.logDebug(r.Context(), "aggregate_done", fmt.Sprintf("portal=%s apis=%d identity_valid=%t", p.Name, len(results), valid))
@@ -339,6 +343,7 @@ func writeUnresolvedAggregate(w http.ResponseWriter, resolution portal.RequestRe
 	writeJSON(w, http.StatusOK, success(aggregateData{
 		Portal: portalSummary(resolution.Portal), TokenSource: resolution.TokenSource, StripQuery: strip,
 		Identity: identity, APIs: []aggregateAPIResult{}, Verification: buildVerification(identity),
+		UserTable: skippedUserTable(resolution.Portal.AccountMode, "验真未完成"),
 	}))
 }
 
@@ -350,6 +355,7 @@ func writeAggregateInvalid(w http.ResponseWriter, p portal.Portal, tokenSource s
 	writeJSON(w, http.StatusOK, success(aggregateData{
 		Portal: portalSummary(p), TokenSource: tokenSource, StripQuery: strip,
 		Identity: identity, APIs: []aggregateAPIResult{}, Verification: buildVerification(identity),
+		UserTable: skippedUserTable(p.AccountMode, "验真未完成"),
 	}))
 }
 
@@ -358,11 +364,14 @@ func (s *Server) validateScripts(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		RequestScript  string `json:"request_script"`
 		ResponseScript string `json:"response_script"`
+		AccountRule    string `json:"account_rule"`
 	}
 	if !decodeJSON(w, r, &input) {
 		return
 	}
-	if len(input.RequestScript) > scripts.MaxSourceBytes || len(input.ResponseScript) > scripts.MaxSourceBytes {
+	if len(input.RequestScript) > scripts.MaxSourceBytes ||
+		len(input.ResponseScript) > scripts.MaxSourceBytes ||
+		len(input.AccountRule) > scripts.MaxSourceBytes {
 		writeJSON(w, http.StatusBadRequest, failure("SCRIPT_INVALID", "脚本源码超限"))
 		return
 	}
@@ -371,6 +380,11 @@ func (s *Server) validateScripts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.scripts.Validate(r.Context(), "draft.response", scripts.ResponseFunc, input.ResponseScript); err != nil {
+		writeJSON(w, http.StatusBadRequest, failure("SCRIPT_INVALID", err.Error()))
+		return
+	}
+	// 开户规则是实例级脚本；省略该字段时不校验（老调用方行为不变）。
+	if err := s.scripts.Validate(r.Context(), "draft.account", scripts.AccountFunc, input.AccountRule); err != nil {
 		writeJSON(w, http.StatusBadRequest, failure("SCRIPT_INVALID", err.Error()))
 		return
 	}

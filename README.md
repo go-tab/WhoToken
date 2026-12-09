@@ -19,6 +19,17 @@
 
 **边界**：WhoToken 默认只监听回环地址，不对公网开放。调试台默认经登录页自动填入并提交 `admin` / `admin9986`；把 `WHOTOKEN_WEB_LOGIN_REQUIRED=1` 写进配置文件后改为强制浏览器手工登录。宿主验真接口仍无需鉴权。
 
+## 用户信息表与账号对接方式
+
+每个实例可以在实例配置页选「账号对接方式」：`none`（默认，只验真、不生成用户信息表）、`mapped`（按字段对照表生成）、`rule`（按开户规则脚本生成）。
+
+宿主在聚合请求里只标注「这次要不要建号」；本服务按实例上用户自己配的规则，输出一张符合宿主组织架构格式的**用户信息表**。
+字段名、层级与取值口径都由配置决定，服务不规定必须叫什么，也不判断这个人该有什么权限。
+开户规则是一段纯计算的 `account(ctx)` 脚本，与接口级两段脚本共用同一套受限执行环境、编译校验与调试台编辑器；
+接新的第三方平台只加实例配置和规则，不改宿主代码。不传场景标注时，响应只多出一个可忽略的 `user_table.status="skipped"`，老宿主行为不变。
+
+字段、请求标注与响应形状见 [`docs/contract.md`](docs/contract.md) 的「用户信息表与开户规则」。
+
 ## 对外契约
 
 宿主通过**发布版本**单向消费，不引用本仓源码：
@@ -88,7 +99,7 @@ make dev
 
 打开 `http://<WHOTOKEN_HOST>:<WHOTOKEN_WEB_PORT>/whotoken/` 进入**配置清单**（默认环境的具体值见 `config/environments/whotoken.local.conf`），页面自动载入配置，不需要填服务 token：
 
-调试台已启用权限模式：首次启动自动创建管理员 `admin` / `admin9986`，登录态用 HttpOnly cookie 保存 12 小时。默认 `WHOTOKEN_WEB_LOGIN_REQUIRED=0`，未登录访问统一跳转 `/whotoken/login`，登录页自动填入并提交 `admin` / `admin9986`，成功后进入配置清单（不需要手工输入）；改成 `1` 后同样跳转登录页，但必须手工填写。自动登录只作用于 Web 页面，裸 API 调用仍需登录；宿主验真接口 `/whotoken/v1/introspect`、`/aggregate` 和只读配置清单 `/whotoken/v1/portals` 始终不需要登录。管理员在「用户管理」可新增账户、重置密码、调整角色（管理员 / 普通用户）与启停账户，系统始终保留至少一个启用的管理员。
+调试台已启用权限模式：首次启动自动创建管理员 `admin` / `admin9986`，登录态用 HttpOnly cookie 保存 12 小时。默认 `WHOTOKEN_WEB_LOGIN_REQUIRED=0`，未登录访问统一跳转 `/whotoken/login`，登录页自动填入并提交 `admin` / `admin9986`，成功后进入配置清单（不需要手工输入）；改成 `1` 后同样跳转登录页，但必须手工填写。登录页始终提供手工入口：自动登录模式下可点「使用其他账号登录」切入手工填写，也可在左侧导航点「退出登录 / 切换账号」退出；退出后本次浏览器会话保持手工登录，不会再次自动提交，登录页可点「恢复自动登录」回到默认账户。自动登录只作用于 Web 页面，裸 API 调用仍需登录；宿主验真接口 `/whotoken/v1/introspect`、`/aggregate` 和只读配置清单 `/whotoken/v1/portals` 始终不需要登录。管理员在「用户管理」可新增账户、重置密码、调整角色（管理员 / 普通用户）与启停账户，系统始终保留至少一个启用的管理员。
 
 - 「新增」创建实例；点击实例名或「进入详情」打开该实例的**实例配置页**；页面顶部页签可切换到另外两个独立页面；
 - 「默认」是随仓库自带的 YAML 配置（文件只读），「自定义」是页面「新增」创建的配置（可编辑、删除）；编辑默认实例会生成同名自定义覆盖配置，或改名另存为新实例，YAML 文件不变；
@@ -165,11 +176,14 @@ backend/data/whotoken.db
 | `WHOTOKEN_CONFIG` | `$(CURDIR)/backend/config/portals.d` | 默认配置目录（YAML） |
 | `WHOTOKEN_DB` | `$(CURDIR)/backend/data/whotoken.db` | 自定义配置库路径（SQLite） |
 | `WHOTOKEN_WEB_DIR` | 空 | 部署包静态页目录；为空时回退内嵌资源 |
+| `WHOTOKEN_LOG_RETENTION_DAYS` | `30` | 按天分片日志保留天数；空值、非法值或 `<=0` 都按 30 天处理 |
 | `WHOTOKEN_DEBUG` | `0` | `1` / `true` / `yes` / `on` 打开结构化访问日志与成功链路日志；默认关闭，日志量不变 |
 
 上述前五项由环境文件集中管理，一般不需要手工设置；命令行同名变量优先级最高。`WHOTOKEN_DEBUG` 默认 `0`，可用 `WHOTOKEN_DEBUG=1 make air` 或部署包 `WHOTOKEN_DEBUG=1 ./start.sh` 临时打开，不必改环境文件。`WHOTOKEN_WEB_LOGIN_REQUIRED` 同样写进所选环境文件或部署包 `whotoken.conf`，命令行可临时覆盖；默认 `0` 时由登录页自动提交，无需手工输入。`WHOTOKEN_TOKEN` 已不再使用。直接运行二进制且完全没有注入环境时，`whotokend` 回退到 `127.0.0.1:9009`（仅兜底，建议通过 `make` 或 `start.sh` 启动）。
 
 ## 日志与链路 ID
+
+部署包的日志根目录固定为 `/data/logs/whotoken/`：`whotoken.conf` 只声明 `WHOTOKEN_LOG_DIR`，四类日志按天分片为 `server_YYYYMMDD.log` / `access_YYYYMMDD.log` / `error_YYYYMMDD.log` / `debug_YYYYMMDD.log`（需要拆开时可单独覆盖 `WHOTOKEN_SERVER_LOG` 等）。启动时和跨天切换文件时会清理超过 `WHOTOKEN_LOG_RETENTION_DAYS`（默认 30 天）的同类文件。`./sbin/server.sh start|stop|restart|status` 每次执行都会打印日志根目录、文件名规则和当天文件路径，以及 `tail` 查看命令；启动失败时还会附上当天 `server_YYYYMMDD.log` 最后 20 行。
 
 C 接收两层可选请求头，**互不替代**：
 
@@ -197,7 +211,7 @@ WHOTOKEN_DEBUG=1 ./start.sh # 部署包
 make env                     # 查看当前 debug 开关
 ```
 
-按任一链路 ID 过滤进程日志即可把入站、逐接口出站与上游日志串起来：`grep '<request-id>' whotokend.log` 或 `grep '<gtab-trace-id>' whotokend.log`。宿主把当前请求的 `X-Request-Id` 与 `X-Gtab-Trace-Id` 一起透传给 C，即可把 A→B→C 串成同一跳、同一会话。
+按任一链路 ID 过滤进程日志即可把入站、逐接口出站与上游日志串起来：`grep '<request-id>' /data/logs/whotoken/server_*.log` 或 `grep '<gtab-trace-id>' /data/logs/whotoken/server_*.log`。宿主把当前请求的 `X-Request-Id` 与 `X-Gtab-Trace-Id` 一起透传给 C，即可把 A→B→C 串成同一跳、同一会话。
 
 ## 构建与部署
 
@@ -236,11 +250,12 @@ whotoken/
 ├── web/                   # 前端静态页（也可由二进制内嵌）
 ├── config/portals.d/      # 门户实例配置样例
 ├── data/whotoken.db       # 可选：打包时的 SQLite 快照（含自定义实例）
-├── logs/                  # server/access/error/debug 日志目录
 ├── start.sh               # 前台启动（exec 二进制）
 ├── sbin/server.sh         # 后台启停：start / stop / restart / status
 └── LICENSE
 ```
+
+日志不落在包内：四类日志固定写到 `whotoken.conf` 的 `WHOTOKEN_LOG_DIR`（默认 `/data/logs/whotoken`），`./sbin/server.sh` 每次执行都会打印日志位置。
 
 解包启动：
 
@@ -264,11 +279,10 @@ WHOTOKEN_LISTEN=0.0.0.0:9009
 WHOTOKEN_WEB_DIR=./web
 WHOTOKEN_CONFIG=./config/portals.d
 WHOTOKEN_DB=./data/whotoken.db
-WHOTOKEN_LOG_DIR=./logs
-WHOTOKEN_SERVER_LOG=./logs/server.log
-WHOTOKEN_ACCESS_LOG=./logs/access.log
-WHOTOKEN_ERROR_LOG=./logs/error.log
-WHOTOKEN_DEBUG_LOG=./logs/debug.log
+# 四类日志（server/access/error/debug）固定落在该绝对根目录下，按天分片为 <name>_YYYYMMDD.log
+WHOTOKEN_LOG_DIR=/data/logs/whotoken
+# 按天分片文件保留天数，默认 30
+WHOTOKEN_LOG_RETENTION_DAYS=30
 WHOTOKEN_DEBUG=0
 # 0=登录页自动填入并提交 admin/admin9986；1=必须浏览器登录
 WHOTOKEN_WEB_LOGIN_REQUIRED=0

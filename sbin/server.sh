@@ -98,7 +98,69 @@ print_runtime_info() {
     echo "运行目录：$APP_DIR"
     echo "配置文件：$CONF_PATH"
     echo "监听地址：${listen:-<未在配置中声明，按程序默认>}"
-    echo "日志目录：$(conf_value WHOTOKEN_LOG_DIR || echo './logs')"
+}
+
+# 与 whotokend 一致：相对路径按配置文件所在目录解析。
+resolve_conf_relative() {
+    local value="$1"
+    if [[ "$value" = /* ]]; then
+        printf '%s\n' "$value"
+    else
+        printf '%s\n' "$(cd "$(dirname "$CONF_PATH")" && pwd)/${value#./}"
+    fi
+}
+
+log_root() {
+    local dir
+    dir="$(conf_value WHOTOKEN_LOG_DIR || true)"
+    [[ -n "$dir" ]] || dir="$APP_DIR/logs"
+    resolve_conf_relative "$dir"
+}
+
+log_base() {
+    local key="$1" name="$2" value
+    value="$(conf_value "$key" || true)"
+    if [[ -n "$value" ]]; then
+        resolve_conf_relative "$value"
+    else
+        printf '%s/%s\n' "$(log_root)" "$name"
+    fi
+}
+
+# 日期插在扩展名前：server.log + 20261208 -> server_20261208.log。
+log_dated() {
+    local base="$1" day="$2" dir file stem ext
+    dir="$(dirname "$base")"
+    file="$(basename "$base")"
+    if [[ "$file" == *.* ]]; then
+        stem="${file%.*}"
+        ext=".${file##*.}"
+    else
+        stem="$file"
+        ext=""
+    fi
+    printf '%s/%s_%s%s\n' "$dir" "$stem" "$day" "$ext"
+}
+
+log_retention() {
+    local days
+    days="$(conf_value WHOTOKEN_LOG_RETENTION_DAYS || true)"
+    [[ -n "$days" ]] || days=30
+    printf '%s\n' "$days"
+}
+
+# start/stop/restart/status 都打印同一份解析结果，避免只能靠猜或翻文档找日志。
+print_log_info() {
+    local server_base today server_today
+    server_base="$(log_base WHOTOKEN_SERVER_LOG server.log)"
+    today="$(date +%Y%m%d)"
+    server_today="$(log_dated "$server_base" "$today")"
+    echo "日志根目录：$(log_root)（按天分片，保留 $(log_retention) 天）"
+    echo "  服务日志：$(log_dated "$server_base" YYYYMMDD)"
+    echo "  访问日志：$(log_dated "$(log_base WHOTOKEN_ACCESS_LOG access.log)" YYYYMMDD)"
+    echo "  错误日志：$(log_dated "$(log_base WHOTOKEN_ERROR_LOG error.log)" YYYYMMDD)"
+    echo "  调试日志：$(log_dated "$(log_base WHOTOKEN_DEBUG_LOG debug.log)" YYYYMMDD)"
+    echo "查看日志：tail -n 100 \"$server_today\"（实时跟踪加 -f；访问/调试日志需 WHOTOKEN_DEBUG=1）"
 }
 
 start() {
@@ -129,14 +191,18 @@ start() {
     if check_running; then
         echo "$APP_NAME 启动成功（进程号：${pid}）"
         print_runtime_info
+        print_log_info
         return 0
     fi
 
     echo "$APP_NAME 启动失败。" >&2
     rm -f "$PID_FILE"
-    if [[ -f "$APP_DIR/logs/server.log" ]]; then
+    print_log_info >&2
+    local server_log
+    server_log="$(log_dated "$(log_base WHOTOKEN_SERVER_LOG server.log)" "$(date +%Y%m%d)")"
+    if [[ -f "$server_log" ]]; then
         echo "最近日志：" >&2
-        tail -n 20 "$APP_DIR/logs/server.log" >&2 || true
+        tail -n 20 "$server_log" >&2 || true
     fi
     exit 1
 }
@@ -147,6 +213,7 @@ stop() {
     if ! check_running; then
         echo "$APP_NAME 未运行"
         rm -f "$PID_FILE"
+        [[ -n "${WHOTOKEN_RESTARTING:-}" ]] || print_log_info
         return 0
     fi
 
@@ -167,15 +234,18 @@ stop() {
 
     rm -f "$PID_FILE"
     echo "$APP_NAME 已停止"
+    [[ -n "${WHOTOKEN_RESTARTING:-}" ]] || print_log_info
 }
 
 status() {
     if check_running; then
         echo "$APP_NAME 正在运行（进程号：$(get_pid)）"
         print_runtime_info
+        print_log_info
         return 0
     fi
     echo "$APP_NAME 未运行"
+    print_log_info
     return 0
 }
 
@@ -183,7 +253,10 @@ case "${1:-}" in
     start) start ;;
     stop) stop ;;
     restart)
+        # stop 阶段不重复打印日志位置，统一由随后的 start 提示。
+        WHOTOKEN_RESTARTING=1
         stop
+        unset WHOTOKEN_RESTARTING
         start
         ;;
     status) status ;;
